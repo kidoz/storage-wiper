@@ -88,6 +88,18 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.7.0" date="2026-12-16">
+      <description>
+        <p>Feature release: exact SHA-256 readback verification for random passes, typed wipe outcomes over D-Bus, CLI and certificates, recipient-scoped progress signals, bounded ViewModel workers, and generated D-Bus bindings:</p>
+        <ul>
+          <li>Random Fill and DoD capture SHA-256 of the intended final random pass and compare it with a full readback before TRIM</li>
+          <li>WipeOutcome and PreparedWipeCompleted report SUCCESS, CANCELLED, VERIFICATION_FAILED, VERIFICATION_CANCELLED, UNWRITABLE_SECTORS and UNKNOWN; CLI output and certificates use the typed outcome</li>
+          <li>Progress signals go only to the initiating connection and observers authorized through GetWipeJobs, and certificate exports preserve existing files</li>
+          <li>ViewModel requests and cancellation run on bounded GLib pools, Stop and Close prevents queued starts, and extracted trackers reconcile reconnects and export certificates</li>
+          <li>The helper splits wipe planning, execution and operation management, and Meson generates D-Bus bindings from the published XML</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.6.0" date="2026-11-12">
       <description>
         <p>Feature release: prepared single-use wipe plans with confirmed kernel device identities, reconnectable job history, asynchronous authorization, positive LVM detection, and a sandboxed helper:</p>
