@@ -64,17 +64,23 @@ resources = gnome.compile_resources(
   c_name: 'storage_wiper'
 )
 
+viewmodel_sources = files(
+  'src/viewmodels/MainViewModel.cpp',
+  'src/viewmodels/ViewModelTasks.cpp',
+  'src/viewmodels/WipeJobTracker.cpp',
+  'src/viewmodels/WipeCertificateWriter.cpp',
+)
+
 # Source files for main GUI application
 sources = files(
   'src/main.cpp',
   'src/Application.cpp',
-  'src/viewmodels/MainViewModel.cpp',
   'src/views/MainWindow.cpp',
   'src/views/MainWindowContent.cpp',
   'src/views/DiskRow.cpp',
   'src/views/AlgorithmRow.cpp',
   'src/services/DBusClient.cpp',
-)
+) + viewmodel_sources
 
 # Source files shared between GUI and helper (algorithms)
 shared_sources = files(
@@ -144,6 +150,9 @@ headers = files(
   'src/services/DBusSignatures.hpp',
   # ViewModels
   'src/viewmodels/MainViewModel.hpp',
+  'src/viewmodels/ViewModelTasks.hpp',
+  'src/viewmodels/WipeJobTracker.hpp',
+  'src/viewmodels/WipeCertificateWriter.hpp',
   # Views
   'src/views/AlgorithmRow.hpp',
   'src/views/DiskRow.hpp',
@@ -375,6 +384,8 @@ if get_option('enable_tests')
     'tests/unit/util/WriteHelpersTest.cpp',
     'tests/unit/util/LoggerTest.cpp',
     'tests/unit/viewmodels/MainViewModelTest.cpp',
+    'tests/unit/viewmodels/WipeJobTrackerTest.cpp',
+    'tests/unit/viewmodels/ViewModelTasksTest.cpp',
   )
 
   # Test include directories
@@ -389,9 +400,9 @@ if get_option('enable_tests')
       files('tests/test_main.cpp', 'tests/gtk/MainWindowLifecycleTest.cpp',
             'src/views/MainWindow.cpp', 'src/views/MainWindowContent.cpp',
             'src/views/DiskRow.cpp', 'src/views/AlgorithmRow.cpp',
-            'src/viewmodels/MainViewModel.cpp', 'src/util/AppSettings.cpp',
+            'src/util/AppSettings.cpp',
             'src/util/WipeCertificate.cpp', 'src/util/Logger.cpp'),
-      resources,
+      viewmodel_sources, resources,
       include_directories: test_inc,
       dependencies: [gtest_dep, gmock_dep, gtkmm_dep, adwaita_dep, gio_dep],
       install: false
@@ -405,14 +416,13 @@ if get_option('enable_tests')
 
   # Additional sources needed for tests (not in shared_sources)
   test_extra_sources = files(
-    'src/viewmodels/MainViewModel.cpp',
     'src/helper/services/DiskService.cpp',
     'src/helper/services/SmartService.cpp',
     'src/util/Logger.cpp',
     'src/util/SecureRandom.cpp',
     'src/util/AppSettings.cpp',
     'src/util/WipeCertificate.cpp',
-  ) + wipe_service_sources
+  ) + wipe_service_sources + viewmodel_sources
 
   # Build test executable
   test_exe = executable(

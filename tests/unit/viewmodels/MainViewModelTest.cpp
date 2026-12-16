@@ -17,6 +17,7 @@
 #include <future>
 #include <thread>
 
+namespace {
 using ::testing::_;
 using ::testing::NiceMock;
 using ::testing::Return;
@@ -804,9 +805,8 @@ TEST_F(MainViewModelTest, CleanupDiscardsLatePreparedPlanWithoutOfferingConfirma
     ASSERT_EQ(entered.wait_for(std::chrono::seconds{2}), std::future_status::ready);
     view_model->cleanup();
     release.set_value();
-    ASSERT_TRUE(wait_for([&] {
-        return result.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready;
-    }));
+    // Teardown may have stopped GTK already. Disposal must not need a main-loop iteration.
+    ASSERT_EQ(result.wait_for(std::chrono::seconds{2}), std::future_status::ready);
     EXPECT_NE(view_model->current_message.get().type, MessageInfo::Type::CONFIRMATION);
     view_model->confirm_wipe();
 }
@@ -834,7 +834,6 @@ TEST_F(MainViewModelTest, CleanupDetachesWithoutImplicitCancellation) {
     view_model.reset();
 }
 
-namespace {
 auto reconnect_job(const std::string& id, bool complete = false) -> WipeJobSnapshot {
     WipeJobSnapshot job;
     job.plan.id = id;
@@ -848,7 +847,6 @@ auto reconnect_job(const std::string& id, bool complete = false) -> WipeJobSnaps
     job.completed_at_unix = complete ? 1'700'000'060 : 0;
     return job;
 }
-}  // namespace
 
 TEST_F(MainViewModelTest, RestoredCompletedJobWritesCertificateWithSnapshotPeakSpeed) {
     TempTestFile root;
@@ -915,7 +913,7 @@ TEST_F(MainViewModelTest, UnknownTransportOutcomeCanReattachSameJobAfterReconnec
     WipeProgress loss;
     loss.is_complete = true;
     loss.has_error = true;
-    loss.outcome_known = false;
+    loss.reported_outcome = WipeOutcome::UNKNOWN;
     loss.error_message = "Transport unavailable; outcome unknown";
     observations.front()(loss);
     ASSERT_TRUE(wait_for([&] { return !view_model->is_wipe_in_progress.get(); }));
@@ -950,9 +948,11 @@ TEST_F(MainViewModelTest, StopForCloseCancelsByUuidAndWaitsForTerminalProgress) 
     auto done = job.progress;
     done.is_complete = true;
     done.has_error = true;
+    done.reported_outcome = WipeOutcome::CANCELLED;
     done.error_message = "Cancelled";
     progress(done);
     ASSERT_TRUE(wait_for([&] { return !view_model->has_pending_or_active_operations(); }));
+    EXPECT_EQ(view_model->current_message.get().title, "Wipe Cancelled");
 }
 
 TEST_F(MainViewModelTest, OldConnectionQueryCannotRestoreGhostJobsAfterReconnect) {
@@ -1055,3 +1055,43 @@ TEST_F(MainViewModelTest, StopForCloseWaitsForPendingStartToBeRejected) {
     release.set_value();
     ASSERT_TRUE(wait_for([&] { return !view_model->has_pending_or_active_operations(); }));
 }
+
+TEST_F(MainViewModelTest, StopForCloseDoesNotLaunchQueuedStart) {
+    const auto baseline_references = mock_wipe_service.use_count();
+    const auto disk = MockDiskService::CreateTestDisk("/dev/sda");
+    view_model->is_connected.set(true);
+    view_model->disks.set({disk});
+    view_model->select_disk(disk.path);
+    view_model->wipe_command->execute();
+    ASSERT_TRUE(wait_for(
+        [&] { return view_model->current_message.get().type == MessageInfo::Type::CONFIRMATION; }));
+
+    // Hold all request workers in helper queries before accepting the confirmation.
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    auto entered = std::make_shared<std::atomic<int>>(0);
+    EXPECT_CALL(*mock_wipe_service, get_wipe_jobs())
+        .Times(4)
+        .WillRepeatedly(
+            [gate, entered]() -> std::expected<std::vector<WipeJobSnapshot>, util::Error> {
+                ++*entered;
+                gate.wait();
+                return std::vector<WipeJobSnapshot>{};
+            });
+    EXPECT_CALL(*mock_wipe_service, start_prepared_wipe(_, _)).Times(0);
+    for (int i = 0; i < 4; ++i)
+        view_model->set_connection_state(true);
+    EXPECT_TRUE(ThreadingTestHelper::WaitUntil([&] { return entered->load() == 4; }));
+    view_model->confirm_wipe();
+    EXPECT_TRUE(view_model->is_wipe_in_progress.get());
+    view_model->stop_for_close();
+    release.set_value();
+    // All four independent replies must release their service references before teardown.
+    view_model->current_message.set({});
+    EXPECT_TRUE(wait_for([&] {
+        return !view_model->has_pending_or_active_operations() &&
+               mock_wipe_service.use_count() == baseline_references;
+    }));
+}
+
+}  // namespace

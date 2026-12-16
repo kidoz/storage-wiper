@@ -15,14 +15,16 @@
 #include "services/IDiskService.hpp"
 #include "services/IWipeService.hpp"
 #include "util/AppSettings.hpp"
-#include "util/WipeCertificate.hpp"
+#include "viewmodels/ViewModelTasks.hpp"
+#include "viewmodels/WipeCertificateWriter.hpp"
+#include "viewmodels/WipeJobTracker.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -243,19 +245,6 @@ public:
         -> std::string;
 
 private:
-    /**
-     * @brief Per-device bookkeeping for a wipe started from this ViewModel
-     */
-    struct WipeActivity {
-        WipePlan plan;
-        WipeAlgorithm algorithm = WipeAlgorithm::ZERO_FILL;
-        bool verify = false;
-        std::chrono::system_clock::time_point started_at{};
-        std::chrono::steady_clock::time_point started_steady{};
-        std::optional<std::chrono::system_clock::time_point> completed_at;
-        uint64_t peak_speed = 0;
-    };
-
     std::shared_ptr<IDiskService> disk_service_;
     std::shared_ptr<IWipeService> wipe_service_;
     NotificationCallback notification_callback_;
@@ -279,7 +268,7 @@ private:
     void unmount_and_wipe(const std::string& path, WipeAlgorithm algorithm, bool verify);
     void handle_wipe_progress(const std::string& path, const std::string& plan_id,
                               const WipeProgress& progress);
-    void finish_wipe(const std::string& path, const WipeProgress& progress);
+    void finish_wipe(const std::string& path, const std::string& id, const WipeProgress& progress);
     void handle_wipe_completion(const std::string& path, const WipeActivity& activity,
                                 const WipeProgress& progress);
     void show_message(MessageInfo::Type type, const std::string& title, const std::string& message,
@@ -287,20 +276,13 @@ private:
     [[nodiscard]] auto find_disk_info(const std::string& path) const -> std::optional<DiskInfo>;
     [[nodiscard]] auto build_disk_summary(const std::optional<DiskInfo>& disk_info,
                                           const std::string& fallback_path) const -> std::string;
-    [[nodiscard]] auto build_certificate_data(const std::string& path, const WipeActivity& activity,
-                                              const WipeProgress& progress) const
-        -> util::WipeCertificateData;
-
-    // Wipes in flight, keyed by device path (main thread only)
-    std::map<std::string, WipeActivity> active_wipes_;
+    std::shared_ptr<ViewModelTasks> tasks_ = std::make_shared<ViewModelTasks>();
+    WipeJobTracker jobs_;
+    WipeCertificateWriter certificate_writer_;
     std::optional<WipePlan> pending_plan_;
     std::atomic<bool> cleaned_up_{false};
-    std::atomic<bool> stop_requested_{false};
+    std::stop_source close_stop_;
     uint64_t preparation_generation_ = 0;
     uint64_t connection_generation_ = 0;
     bool unmount_confirmation_pending_ = false;
-    std::set<std::string> completed_job_ids_;
-
-    // Certificate output directory; empty disables certificate writing (tests)
-    std::string certificate_directory_;
 };

@@ -55,9 +55,23 @@ Observable properties communicate state to views, and relay commands express
 user actions with their availability. Service interfaces let ViewModel tests
 substitute mocks without loading GTK widgets or opening devices.
 
+`ViewModelTasks` runs blocking helper requests on a GLib pool with up to four
+workers. A separate pool with up to two workers handles cancellation and plan
+disposal while requests wait for authorization. **Stop and Close** prevents queued
+starts and unmounts and requests cancellation of cancellable jobs. Cleanup skips
+queued requests and lets in-flight calls and cleanup work finish without waiting
+on GTK. It leaves accepted helper jobs running unless the user requested a stop.
+
 Asynchronous ViewModel work uses weak references and marshals updates to the
 main context. Views own their subscriptions and release them at destruction.
 This matters because a service result can arrive after a window closes.
+
+On the GUI main context, `WipeJobTracker` matches callbacks by device path and
+plan ID. It reconciles helper snapshots with active jobs and remembers known
+outcomes so reconnecting does not repeat a completion. Unknown outcomes can
+be observed again. `WipeCertificateWriter` uses the confirmed plan, timing,
+peak speed, and terminal verification result to export successful GUI jobs.
+`MainViewModel` updates observables and presents the result to the user.
 
 ## A wipe's lifecycle
 

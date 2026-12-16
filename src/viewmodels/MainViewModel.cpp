@@ -7,14 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <cstdint>
-#include <filesystem>
 #include <format>
-#include <thread>
 #include <utility>
-
-#include "config.h"
 
 namespace {
 
@@ -64,15 +59,15 @@ MainViewModel::MainViewModel(std::shared_ptr<IDiskService> disk_service,
     cancel_command = std::make_shared<mvvm::RelayCommand>(
         [this]() {
             const auto path = selected_disk_path.get();
-            const auto activity = active_wipes_.find(path);
-            if (activity == active_wipes_.end() || !activity->second.plan.firmware.cancellable)
+            const auto id = jobs_.cancellable_id(path);
+            if (!id)
                 return;
-            const auto plan_id = activity->second.plan.id;
+            const auto plan_id = *id;
             show_message(MessageInfo::Type::INFO, "Cancelling",
                          "Wipe operation on " + path + " is being cancelled...");
             auto weak_self = weak_from_this();
             auto wipe_service = wipe_service_;
-            std::thread([weak_self, wipe_service, plan_id]() {
+            tasks_->control([weak_self, wipe_service, plan_id]() {
                 const auto cancelled = wipe_service->cancel_prepared_wipe(plan_id);
                 if (!cancelled) {
                     queue_main([weak_self]() {
@@ -83,13 +78,9 @@ MainViewModel::MainViewModel(std::shared_ptr<IDiskService> disk_service,
                         return false;
                     });
                 }
-            }).detach();
+            });
         },
-        [this]() {
-            const auto path = selected_disk_path.get();
-            const auto activity = active_wipes_.find(path);
-            return activity != active_wipes_.end() && activity->second.plan.firmware.cancellable;
-        });
+        [this]() { return jobs_.cancellable_id(selected_disk_path.get()).has_value(); });
 
     // Subscribe to property changes that affect can_wipe
     selected_disk_subscription_id_ = selected_disk_path.subscribe([this](const std::string& path) {
@@ -137,6 +128,8 @@ void MainViewModel::cleanup() {
     if (cleaned_up_.exchange(true)) {
         return;
     }
+    close_stop_.request_stop();
+    tasks_->stop_requests();
     ++preparation_generation_;
     ++connection_generation_;
     std::vector<std::string> plans;
@@ -144,15 +137,14 @@ void MainViewModel::cleanup() {
         plans.push_back(pending_plan_->id);
         pending_plan_.reset();
     }
-    for (const auto& [path, activity] : active_wipes_) {
-        plans.push_back(activity.plan.id);
-    }
+    for (const auto& plan : jobs_.active_plans())
+        plans.push_back(plan.id);
     if (!plans.empty()) {
         auto service = wipe_service_;
-        std::thread([service, plans = std::move(plans)]() {
+        tasks_->control([service, plans = std::move(plans)]() {
             for (const auto& id : plans)
                 service->discard_wipe_plan(id);
-        }).detach();
+        });
     }
     // Unsubscribe from observables
     selected_disk_path.unsubscribe(selected_disk_subscription_id_);
@@ -163,22 +155,21 @@ void MainViewModel::cleanup() {
 }
 
 auto MainViewModel::has_pending_or_active_operations() const -> bool {
-    return is_operation_pending.get() || !active_wipes_.empty();
+    return is_operation_pending.get() || !jobs_.empty();
 }
 
 auto MainViewModel::has_uncancellable_operations() const -> bool {
-    return std::ranges::any_of(
-        active_wipes_, [](const auto& entry) { return !entry.second.plan.firmware.cancellable; });
+    return jobs_.has_uncancellable();
 }
 
 void MainViewModel::stop_for_close() {
     if (cleaned_up_.load())
         return;
-    stop_requested_.store(true);
+    close_stop_.request_stop();
     ++preparation_generation_;
-    std::vector<std::pair<WipePlan, bool>> plans;
+    auto plans = jobs_.active_plans();
     if (pending_plan_) {
-        plans.emplace_back(*pending_plan_, false);
+        plans.push_back({pending_plan_->id, false});
         pending_plan_.reset();
         is_operation_pending.set(false);
     }
@@ -186,15 +177,13 @@ void MainViewModel::stop_for_close() {
         unmount_confirmation_pending_ = false;
         is_operation_pending.set(false);
     }
-    for (const auto& [path, activity] : active_wipes_)
-        plans.emplace_back(activity.plan, true);
     auto service = wipe_service_;
     auto weak_self = weak_from_this();
-    std::thread([service, weak_self, plans = std::move(plans)]() {
+    tasks_->control([service, weak_self, plans = std::move(plans)]() {
         bool failed = false;
-        for (const auto& [plan, active] : plans) {
+        for (const auto& plan : plans) {
             service->discard_wipe_plan(plan.id);
-            if (active && plan.firmware.cancellable) {
+            if (plan.cancellable) {
                 failed = !service->cancel_prepared_wipe(plan.id) || failed;
             }
         }
@@ -209,7 +198,7 @@ void MainViewModel::stop_for_close() {
                 return false;
             });
         }
-    }).detach();
+    });
 }
 
 void MainViewModel::select_disk(const std::string& disk_path) {
@@ -224,7 +213,7 @@ void MainViewModel::restore_wipe_jobs() {
     auto weak_self = weak_from_this();
     auto service = wipe_service_;
     const auto generation = connection_generation_;
-    std::thread([weak_self, service, generation]() {
+    tasks_->request([weak_self, service, generation]() {
         auto jobs = service->get_wipe_jobs();
         queue_main([weak_self, service, generation, jobs = std::move(jobs)]() {
             auto vm = weak_self.lock();
@@ -237,62 +226,42 @@ void MainViewModel::restore_wipe_jobs() {
                 return false;
             }
             for (const auto& job : *jobs) {
-                if (vm->completed_job_ids_.contains(job.plan.id))
-                    continue;
                 const auto& path = job.plan.device.disk.path;
-                WipeActivity activity;
-                activity.plan = job.plan;
-                activity.algorithm = job.plan.algorithm;
-                activity.verify = job.plan.verify;
-                activity.started_at = std::chrono::system_clock::time_point{
-                    std::chrono::seconds{job.started_at_unix}};
-                const auto elapsed =
-                    std::max(std::chrono::system_clock::duration::zero(),
-                             std::chrono::system_clock::now() - activity.started_at);
-                activity.started_steady = std::chrono::steady_clock::now() - elapsed;
-                if (job.completed_at_unix > 0)
-                    activity.completed_at = std::chrono::system_clock::time_point{
-                        std::chrono::seconds{job.completed_at_unix}};
-                activity.peak_speed = job.peak_speed_bytes_per_sec;
-                const auto active = vm->active_wipes_.find(path);
-                if (job.progress.is_complete) {
-                    // History must never occupy a reusable path and hide a newer active job.
-                    if (active != vm->active_wipes_.end() &&
-                        active->second.plan.id == job.plan.id) {
-                        active->second.completed_at = activity.completed_at;
-                        vm->finish_wipe(path, job.progress);
-                    } else {
-                        vm->completed_job_ids_.insert(job.plan.id);
-                        vm->handle_wipe_completion(path, activity, job.progress);
-                    }
-                    continue;
+                switch (vm->jobs_.restore(job)) {
+                    case WipeJobTracker::RestoreResult::IGNORE:
+                        continue;
+                    case WipeJobTracker::RestoreResult::HISTORY:
+                        vm->handle_wipe_completion(path, WipeActivity::from_snapshot(job),
+                                                   job.progress);
+                        continue;
+                    case WipeJobTracker::RestoreResult::FINISH_ACTIVE:
+                        vm->finish_wipe(path, job.plan.id, job.progress);
+                        continue;
+                    case WipeJobTracker::RestoreResult::OBSERVE:
+                        break;
                 }
-                if (active != vm->active_wipes_.end())
-                    continue;
-                vm->active_wipes_.emplace(path, std::move(activity));
                 vm->is_wipe_in_progress.set(true);
                 vm->cancel_command->raise_can_execute_changed();
                 // Queue the snapshot before attaching: buffered newer signals must win.
                 vm->handle_wipe_progress(path, job.plan.id, job.progress);
-                if (!job.progress.is_complete) {
-                    if (!service->observe_wipe_job(job.plan, [weak_self, path, id = job.plan.id](
-                                                                 const WipeProgress& progress) {
-                            if (auto owner = weak_self.lock(); owner && !owner->cleaned_up_.load())
-                                owner->handle_wipe_progress(path, id, progress);
-                        })) {
-                        WipeProgress failure;
-                        failure.is_complete = true;
-                        failure.has_error = true;
-                        failure.outcome_known = false;
-                        failure.error_message =
-                            "Could not attach to the helper job; its outcome is unknown.";
-                        vm->handle_wipe_progress(path, job.plan.id, failure);
-                    }
+
+                if (!service->observe_wipe_job(job.plan, [weak_self, path, id = job.plan.id](
+                                                             const WipeProgress& progress) {
+                        if (auto owner = weak_self.lock(); owner && !owner->cleaned_up_.load())
+                            owner->handle_wipe_progress(path, id, progress);
+                    })) {
+                    WipeProgress failure;
+                    failure.is_complete = true;
+                    failure.has_error = true;
+                    failure.reported_outcome = WipeOutcome::UNKNOWN;
+                    failure.error_message =
+                        "Could not attach to the helper job; its outcome is unknown.";
+                    vm->handle_wipe_progress(path, job.plan.id, failure);
                 }
             }
             return false;
         });
-    }).detach();
+    });
 }
 
 void MainViewModel::load_disks() {
@@ -368,8 +337,8 @@ void MainViewModel::update_can_wipe() {
     const auto path = selected_disk_path.get();
     // Other devices may be wiping in parallel; only the selected device being
     // wiped disables its own wipe button.
-    bool can = is_connected.get() && !path.empty() && !is_operation_pending.get() &&
-               active_wipes_.count(path) == 0;
+    bool can =
+        is_connected.get() && !path.empty() && !is_operation_pending.get() && !jobs_.contains(path);
 
     can_wipe.set(can);
     wipe_command->raise_can_execute_changed();
@@ -465,17 +434,26 @@ void MainViewModel::prepare_wipe(const std::string& path, WipeAlgorithm algorith
     auto weak_self = weak_from_this();
     auto service = wipe_service_;
     const auto generation = preparation_generation_;
-    std::thread([weak_self, service, path, algorithm, verify, generation]() {
-        auto result = service->prepare_wipe(path, algorithm, verify);
-        queue_main([weak_self, service, generation, result = std::move(result)]() mutable {
+    tasks_->request([weak_self, service, path, algorithm, verify, generation, tasks = tasks_,
+                     closing = close_stop_.get_token()]() {
+        auto result = closing.stop_requested()
+                          ? std::expected<WipePlan, util::Error>{std::unexpected(
+                                util::Error{"Preparation stopped"})}
+                          : service->prepare_wipe(path, algorithm, verify);
+        // The main loop may already have stopped when authorization returns.
+        if (tasks->token().stop_requested()) {
+            if (result)
+                service->discard_wipe_plan(result->id);
+            return;
+        }
+        queue_main([weak_self, service, generation, tasks, result = std::move(result)]() mutable {
             auto vm = weak_self.lock();
             if (!vm || vm->cleaned_up_.load() || vm->preparation_generation_ != generation) {
                 if (vm && !vm->cleaned_up_.load())
                     vm->is_operation_pending.set(false);
                 if (result) {
-                    std::thread([service, id = result->id]() {
-                        service->discard_wipe_plan(id);
-                    }).detach();
+                    tasks->control(
+                        [service, id = result->id]() { service->discard_wipe_plan(id); });
                 }
                 return false;
             }
@@ -510,25 +488,24 @@ void MainViewModel::prepare_wipe(const std::string& path, WipeAlgorithm algorith
             }
             message << "\nWARNING: This will permanently destroy ALL data in the scope "
                        "above!\nThis action cannot be undone!";
-            vm->show_message(MessageInfo::Type::CONFIRMATION, "Confirm Disk Wipe", message.str(),
-                             [weak_self, service, plan](bool confirmed) {
-                                 if (auto owner = weak_self.lock();
-                                     owner && !owner->cleaned_up_.load() && owner->pending_plan_ &&
-                                     owner->pending_plan_->id == plan.id) {
-                                     owner->pending_plan_.reset();
-                                     owner->is_operation_pending.set(false);
-                                     if (confirmed) {
-                                         owner->confirm_wipe_for(plan);
-                                         return;
-                                     }
-                                 }
-                                 std::thread([service, id = plan.id]() {
-                                     service->discard_wipe_plan(id);
-                                 }).detach();
-                             });
+            vm->show_message(
+                MessageInfo::Type::CONFIRMATION, "Confirm Disk Wipe", message.str(),
+                [weak_self, service, tasks, plan](bool confirmed) {
+                    if (auto owner = weak_self.lock(); owner && !owner->cleaned_up_.load() &&
+                                                       owner->pending_plan_ &&
+                                                       owner->pending_plan_->id == plan.id) {
+                        owner->pending_plan_.reset();
+                        owner->is_operation_pending.set(false);
+                        if (confirmed) {
+                            owner->confirm_wipe_for(plan);
+                            return;
+                        }
+                    }
+                    tasks->control([service, id = plan.id]() { service->discard_wipe_plan(id); });
+                });
             return false;
         });
-    }).detach();
+    });
 }
 
 auto MainViewModel::build_scope_note(const DiskInfo& disk,
@@ -570,22 +547,15 @@ void MainViewModel::confirm_wipe() {
 void MainViewModel::confirm_wipe_for(const WipePlan& plan) {
     if (cleaned_up_.load()) {
         auto service = wipe_service_;
-        std::thread([service, id = plan.id]() { service->discard_wipe_plan(id); }).detach();
+        tasks_->control([service, id = plan.id]() { service->discard_wipe_plan(id); });
         return;
     }
     const auto& path = plan.device.disk.path;
     const auto algorithm = plan.algorithm;
     const auto verify = plan.verify;
-    WipeActivity activity;
-    activity.plan = plan;
-    activity.algorithm = algorithm;
-    activity.verify = verify;
-    activity.started_at = std::chrono::system_clock::now();
-    activity.started_steady = std::chrono::steady_clock::now();
-    activity.peak_speed = 0;
-    if (!active_wipes_.try_emplace(path, activity).second) {
+    if (!jobs_.start(plan)) {
         auto service = wipe_service_;
-        std::thread([service, id = plan.id]() { service->discard_wipe_plan(id); }).detach();
+        tasks_->control([service, id = plan.id]() { service->discard_wipe_plan(id); });
         return;
     }
     is_wipe_in_progress.set(true);
@@ -600,25 +570,24 @@ void MainViewModel::confirm_wipe_for(const WipePlan& plan) {
     };
 
     auto wipe_service = wipe_service_;
-    std::thread([weak_self, wipe_service, path, algorithm, plan,
-                 progress_callback = std::move(progress_callback), verify]() mutable {
-        {
-            auto owner = weak_self.lock();
-            if (!owner || owner->cleaned_up_.load()) {
-                wipe_service->discard_wipe_plan(plan.id);
-                return;
-            }
-        }
-        const bool started = wipe_service->start_prepared_wipe(plan, std::move(progress_callback));
+    tasks_->request([weak_self, wipe_service, path, algorithm, plan,
+                     progress_callback = std::move(progress_callback), verify,
+                     closing = close_stop_.get_token()]() mutable {
+        // A queued start may have waited behind authorization on another device.
+        const bool started = !closing.stop_requested() &&
+                             wipe_service->start_prepared_wipe(plan, std::move(progress_callback));
 
         if (started) {
-            queue_main([weak_self, wipe_service, plan_id = plan.id, algorithm, verify]() {
+            queue_main([weak_self, wipe_service, plan_id = plan.id, algorithm, verify,
+                        cancellable = plan.firmware.cancellable]() {
                 if (auto vm = weak_self.lock(); vm && !vm->cleaned_up_.load()) {
                     // A stop requested while this start was waiting for
                     // authorization could not find the job yet. Cancel it as
                     // soon as the helper has accepted it.
-                    if (vm->stop_requested_.load()) {
-                        wipe_service->cancel_prepared_wipe(plan_id);
+                    if (vm->close_stop_.stop_requested() && cancellable) {
+                        vm->tasks_->control([wipe_service, plan_id] {
+                            wipe_service->cancel_prepared_wipe(plan_id);
+                        });
                     }
                     if (vm->settings_save_callback_) {
                         vm->settings_save_callback_(
@@ -630,14 +599,16 @@ void MainViewModel::confirm_wipe_for(const WipePlan& plan) {
             });
         } else {
             wipe_service->discard_wipe_plan(plan.id);
-            queue_main([weak_self, path]() {
+            queue_main([weak_self, path, id = plan.id]() {
                 if (auto vm = weak_self.lock(); vm && !vm->cleaned_up_.load()) {
-                    if (vm->active_wipes_.erase(path) == 0) {
+                    if (!vm->jobs_.finish(path, id, WipeOutcome::UNKNOWN)) {
                         return false;
                     }
-                    vm->is_wipe_in_progress.set(!vm->active_wipes_.empty());
+                    vm->is_wipe_in_progress.set(!vm->jobs_.empty());
                     vm->update_can_wipe();
                     vm->cancel_command->raise_can_execute_changed();
+                    if (vm->close_stop_.stop_requested())
+                        return false;
                     vm->show_message(
                         MessageInfo::Type::ERROR, "Failed to Start",
                         "Could not start the wipe operation on " + path +
@@ -649,7 +620,7 @@ void MainViewModel::confirm_wipe_for(const WipePlan& plan) {
                 return false;
             });
         }
-    }).detach();
+    });
 }
 
 void MainViewModel::unmount_and_wipe(const std::string& path, WipeAlgorithm algorithm,
@@ -664,8 +635,12 @@ void MainViewModel::unmount_and_wipe(const std::string& path, WipeAlgorithm algo
     auto disk_service = disk_service_;
     const auto generation = preparation_generation_;
 
-    std::thread([weak_self, disk_service, path, algorithm, verify, generation]() {
-        auto unmount_result = disk_service->unmount_disk(path);
+    tasks_->request([weak_self, disk_service, path, algorithm, verify, generation,
+                     closing = close_stop_.get_token()]() {
+        auto unmount_result =
+            closing.stop_requested()
+                ? std::expected<void, util::Error>{std::unexpected(util::Error{"Unmount stopped"})}
+                : disk_service->unmount_disk(path);
 
         queue_main([weak_self, path, algorithm, verify, generation,
                     unmount_result = std::move(unmount_result)]() mutable {
@@ -690,7 +665,7 @@ void MainViewModel::unmount_and_wipe(const std::string& path, WipeAlgorithm algo
             }
             return false;
         });
-    }).detach();
+    });
 }
 
 void MainViewModel::handle_wipe_progress(const std::string& path, const std::string& plan_id,
@@ -699,12 +674,8 @@ void MainViewModel::handle_wipe_progress(const std::string& path, const std::str
     auto weak_self = weak_from_this();
     queue_main([weak_self, path, plan_id, progress]() {
         if (auto vm = weak_self.lock(); vm && !vm->cleaned_up_.load()) {
-            const auto activity = vm->active_wipes_.find(path);
-            if (activity == vm->active_wipes_.end() || activity->second.plan.id != plan_id) {
+            if (!vm->jobs_.update(path, plan_id, progress))
                 return false;
-            }
-            activity->second.peak_speed =
-                std::max(activity->second.peak_speed, progress.speed_bytes_per_sec);
             auto progresses = vm->wipe_progresses.get();
             progresses[path] = progress;
             vm->wipe_progresses.set(std::move(progresses));
@@ -714,39 +685,38 @@ void MainViewModel::handle_wipe_progress(const std::string& path, const std::str
             }
 
             if (progress.is_complete) {
-                vm->finish_wipe(path, progress);
+                vm->finish_wipe(path, plan_id, progress);
             }
         }
         return false;  // G_SOURCE_REMOVE
     });
 }
 
-void MainViewModel::finish_wipe(const std::string& path, const WipeProgress& progress) {
-    const auto activity_it = active_wipes_.find(path);
-    const WipeActivity activity =
-        activity_it != active_wipes_.end() ? activity_it->second : WipeActivity{};
-    active_wipes_.erase(path);
-    if (progress.outcome_known)
-        completed_job_ids_.insert(activity.plan.id);
+void MainViewModel::finish_wipe(const std::string& path, const std::string& id,
+                                const WipeProgress& progress) {
+    const auto activity = jobs_.finish(path, id, wipe_outcome(progress));
+    if (!activity)
+        return;
 
     auto progresses = wipe_progresses.get();
     progresses.erase(path);
     wipe_progresses.set(std::move(progresses));
 
-    is_wipe_in_progress.set(!active_wipes_.empty());
+    is_wipe_in_progress.set(!jobs_.empty());
     update_can_wipe();
     cancel_command->raise_can_execute_changed();
 
-    handle_wipe_completion(path, activity, progress);
+    handle_wipe_completion(path, *activity, progress);
 }
 
 void MainViewModel::handle_wipe_completion(const std::string& path, const WipeActivity& activity,
                                            const WipeProgress& progress) {
     const auto& disk_info = activity.plan.device.disk;
     const auto disk_summary = build_disk_summary(disk_info, path);
-    const auto algorithm_name = wipe_service_->get_algorithm_name(activity.algorithm);
+    const auto algorithm_name = wipe_service_->get_algorithm_name(activity.plan.algorithm);
 
-    if (wipe_succeeded(progress)) {
+    const auto outcome = wipe_outcome(progress);
+    if (outcome == WipeOutcome::SUCCESS) {
         std::ostringstream message;
         message << "Wipe of " << path << " completed successfully.\n\n";
         message << disk_summary << "\n\n";
@@ -761,27 +731,8 @@ void MainViewModel::handle_wipe_completion(const std::string& path, const WipeAc
         } else {
             message << "not enabled";
         }
-        if (progress.bad_block_count > 0) {
-            message << "\n\nWarning: " << progress.bad_block_count
-                    << " bad sectors could not be overwritten; data in them may survive.";
-        }
-
-        if (!certificate_directory_.empty()) {
-            // The plan UUID names one audit record across reconnects. Restrict the
-            // filename component even for alternate service implementations.
-            auto record_id = activity.plan.id;
-            for (auto& character : record_id) {
-                if (!std::isalnum(static_cast<unsigned char>(character)) && character != '-' &&
-                    character != '_')
-                    character = '_';
-            }
-            const auto data = build_certificate_data(path, activity, progress);
-            const auto certificate =
-                record_id.empty()
-                    ? util::write_wipe_certificate(certificate_directory_, data)
-                    : util::write_certificate_to_base(
-                          std::filesystem::path{certificate_directory_} / ("wipe-" + record_id),
-                          data);
+        if (certificate_writer_.enabled()) {
+            const auto certificate = certificate_writer_.write(activity, progress, *wipe_service_);
             if (certificate) {
                 message << "\n\nCertificate saved to:\n" << certificate->string() << ".txt";
             } else {
@@ -796,19 +747,33 @@ void MainViewModel::handle_wipe_completion(const std::string& path, const WipeAc
             notification_callback_("Wipe Complete", "Finished wiping " + path, false);
         }
     } else {
-        std::string message = "Wipe of " + path + " failed.";
-        if (!progress.error_message.empty()) {
-            message += "\n\nError: " + progress.error_message;
+        std::string title;
+        switch (outcome) {
+            case WipeOutcome::CANCELLED:
+                title = "Wipe Cancelled";
+                break;
+            case WipeOutcome::VERIFICATION_CANCELLED:
+                title = "Verification Cancelled";
+                break;
+            case WipeOutcome::VERIFICATION_FAILED:
+                title = "Verification Failed";
+                break;
+            case WipeOutcome::UNWRITABLE_SECTORS:
+                title = "Unwritable Sectors";
+                break;
+            case WipeOutcome::UNKNOWN:
+                title = "Wipe Outcome Unknown";
+                break;
+            default:
+                title = "Wipe Failed";
+                break;
         }
-        show_message(MessageInfo::Type::ERROR, "Wipe Failed", message);
-
-        // Send desktop notification for failure
-        if (notification_callback_) {
-            notification_callback_("Wipe Failed",
-                                   progress.error_message.empty() ? "Wipe operation failed"
-                                                                  : progress.error_message,
-                                   true);
-        }
+        const auto detail =
+            progress.error_message.empty() ? progress.status : progress.error_message;
+        const auto message = detail.empty() ? path : path + "\n\n" + detail;
+        show_message(MessageInfo::Type::ERROR, title, message);
+        if (notification_callback_)
+            notification_callback_(title, message, true);
     }
 
     // Refresh disk list in case mount status changed
@@ -894,7 +859,7 @@ void MainViewModel::set_notification_callback(NotificationCallback callback) {
 }
 
 void MainViewModel::set_certificate_directory(const std::string& directory) {
-    certificate_directory_ = directory;
+    certificate_writer_.set_directory(directory);
 }
 
 void MainViewModel::restore_settings(const util::AppSettingsData& settings) {
@@ -909,46 +874,6 @@ void MainViewModel::restore_settings(const util::AppSettingsData& settings) {
 auto MainViewModel::current_settings() const -> util::AppSettingsData {
     return util::AppSettingsData{.algorithm_id = static_cast<int>(selected_algorithm.get()),
                                  .verification_enabled = verification_enabled.get()};
-}
-
-auto MainViewModel::build_certificate_data(const std::string& path, const WipeActivity& activity,
-                                           const WipeProgress& progress) const
-    -> util::WipeCertificateData {
-    const auto& disk_info = activity.plan.device.disk;
-
-    util::WipeCertificateData data{};
-    util::apply_wipe_plan(data, activity.plan);
-    data.device_path = path;
-    data.model = disk_info.model;
-    data.serial = disk_info.serial;
-    data.size_bytes = disk_info.size_bytes;
-    data.algorithm_name = wipe_service_->get_algorithm_name(activity.algorithm);
-    data.nist_category = wipe_service_->get_nist_category(activity.algorithm);
-    data.total_passes = progress.total_passes > 0
-                            ? progress.total_passes
-                            : wipe_service_->get_pass_count(activity.algorithm);
-    data.started_at = util::iso8601_utc(activity.started_at);
-    data.completed_at =
-        util::iso8601_utc(activity.completed_at.value_or(std::chrono::system_clock::now()));
-    data.duration_seconds = static_cast<uint64_t>(
-        std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::seconds>(
-                                 std::chrono::steady_clock::now() - activity.started_steady)
-                                 .count()));
-    if (activity.completed_at) {
-        data.duration_seconds = static_cast<uint64_t>(
-            std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::seconds>(
-                                     *activity.completed_at - activity.started_at)
-                                     .count()));
-    }
-    data.peak_speed_bytes_per_sec = activity.peak_speed;
-    data.verification_enabled = progress.verification_enabled;
-    data.verification_passed = progress.verification_passed;
-    data.is_partition = disk_info.is_partition;
-    data.parent_disk = disk_info.parent_disk;
-    data.bad_block_count = progress.bad_block_count;
-    data.success = wipe_succeeded(progress);
-    data.tool_version = PROJECT_VERSION;
-    return data;
 }
 
 void MainViewModel::set_settings_save_callback(SettingsSaveCallback callback) {
