@@ -121,12 +121,12 @@ checks, reducing the risk that a type mismatch becomes an empty result at
 runtime. Tests also guard the published XML contract. See
 [run checks](../how_to/run_checks.md).
 
-## Current boundary limitations
+## Progress visibility
 
-Progress signals are broadcast on the system bus, so operation paths and timing
-are not private to the initiating user. Interactive polkit checks currently
-wait on the helper's main loop; a pending authentication dialog can delay signal
-delivery even while worker I/O continues. These are characteristics to account
-for when integrating a client or deploying the helper.
+The helper sends progress directly to the initiating D-Bus connection and to
+connections authorized through `GetWipeJobs` while that job is active. Each
+subscription covers only jobs present in that snapshot. Disconnecting ends
+the subscription. Only the original connection can request cancellation,
+subject to the wipe authorization check.
 
 [Explanation](README.md) · [Documentation home](../README.md)

@@ -419,12 +419,15 @@ auto WipeService::build_completion_status(bool wipe_result, bool do_verify, bool
     };
 
     if (cancelled) {
-        final_progress.status = "Operation cancelled";
+        final_progress.status =
+            wipe_result ? "Wipe completed, verification cancelled" : "Operation cancelled";
         final_progress.has_error = true;
-        final_progress.error_message = "Operation was cancelled by user";
+        final_progress.error_message = wipe_result
+                                           ? "Verification cancelled after writing completed"
+                                           : "Operation was cancelled by user";
     } else if (wipe_result && do_verify && !verify_result) {
         final_progress.status = "Wipe completed but verification failed";
-        final_progress.error_message = "Verification failed: data does not match expected pattern";
+        final_progress.error_message = "Verification failed: read error or data mismatch";
     } else if (wipe_result && bad_blocks > 0) {
         final_progress.status = do_verify
                                     ? "Wipe and verification completed with unwritable sectors"
@@ -643,6 +646,11 @@ auto WipeService::start_internal(const std::string& disk_path, WipeAlgorithm alg
     // discard have finished. Algorithm terminal events remain progress updates.
     auto operation = preparation->operation;
     try {
+        // The expected digest belongs to this job alone.
+        if (algorithm == WipeAlgorithm::RANDOM_FILL)
+            preparation->algorithm = std::make_shared<RandomFillAlgorithm>(do_verify);
+        if (algorithm == WipeAlgorithm::DOD_5220_22_M)
+            preparation->algorithm = std::make_shared<DoD522022MAlgorithm>(do_verify);
         // Publish the thread under the same lock used by the reaper. Even a
         // worker that finishes immediately cannot be reaped before assignment.
         std::scoped_lock lock(operations_mutex_);
@@ -754,7 +762,8 @@ auto WipeService::start_internal(const std::string& disk_path, WipeAlgorithm alg
             // not complete. Firmware may finish after a request it cannot
             // honor, and a software wipe can finish between the final write
             // and the request; both preserve the actual completed outcome.
-            const bool cancelled = state->cancel_requested.load() && !wipe_result;
+            const bool cancelled =
+                state->cancel_requested.load() && (!wipe_result || (do_verify && !verify_result));
             auto final_progress =
                 build_completion_status(wipe_result, do_verify, verify_result, cancelled,
                                         last_write.bad_block_count, trim_issued);

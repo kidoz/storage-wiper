@@ -77,7 +77,7 @@ void apply_wipe_plan(WipeCertificateData& data, const WipePlan& plan);
 /**
  * @brief Write the certificate as <base>.json and <base>.txt
  *
- * Parent directories are created as needed.
+ * Parent directories are created as needed. Existing files are never replaced.
  *
  * @param base Base path without extension
  * @param data Certificate contents

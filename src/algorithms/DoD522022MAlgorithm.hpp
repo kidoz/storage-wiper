@@ -6,6 +6,7 @@
 #pragma once
 
 #include "IWipeAlgorithm.hpp"
+#include "algorithms/VerificationHelper.hpp"
 
 #include <span>
 
@@ -15,6 +16,7 @@
  */
 class DoD522022MAlgorithm : public IWipeAlgorithm {
 public:
+    explicit DoD522022MAlgorithm(bool verify = true) : capture_digest_(verify) {}
     bool execute(int fd, uint64_t size, ProgressCallback callback,
                  const std::atomic<bool>& cancel_flag) override;
 
@@ -34,6 +36,8 @@ public:
                 const std::atomic<bool>& cancel_flag) override;
 
 private:
+    bool capture_digest_;
+    std::string expected_digest_;
     static constexpr size_t BUFFER_SIZE = 1'024UL * 1'024UL;  // 1MB buffer
 
     bool write_pattern(int fd, uint64_t size, std::span<const uint8_t> pattern,

@@ -100,8 +100,9 @@ closes the GUI without cancelling accepted jobs. Reopen the GUI to monitor them
 while the helper remains running.
 
 When the GUI connects again, it can recover job snapshots from the running helper.
-Recovered jobs retain their prepared device identity and original start time;
-certificates do not substitute information from a replacement device at the same
+A new D-Bus connection can monitor recovered jobs but cannot cancel them.
+Recovered jobs retain their prepared device identity and original start time.
+Their certificates do not substitute information from a replacement device at the same
 path. A completion racing reconnection is recovered as a terminal result rather
 than leaving the GUI waiting indefinitely.
 

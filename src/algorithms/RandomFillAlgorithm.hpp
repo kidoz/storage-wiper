@@ -6,6 +6,7 @@
 #pragma once
 
 #include "IWipeAlgorithm.hpp"
+#include "algorithms/VerificationHelper.hpp"
 
 /**
  * @class RandomFillAlgorithm
@@ -13,6 +14,7 @@
  */
 class RandomFillAlgorithm : public IWipeAlgorithm {
 public:
+    explicit RandomFillAlgorithm(bool verify = true) : capture_digest_(verify) {}
     bool execute(int fd, uint64_t size, ProgressCallback callback,
                  const std::atomic<bool>& cancel_flag) override;
 
@@ -32,5 +34,7 @@ public:
                 const std::atomic<bool>& cancel_flag) override;
 
 private:
+    bool capture_digest_;
+    std::string expected_digest_;
     static constexpr size_t BUFFER_SIZE = 1'024UL * 1'024UL;  // 1MB buffer
 };

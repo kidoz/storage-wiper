@@ -58,6 +58,7 @@ public:
     int ata_disable_attempts = 0;
     int ata_data_out_commands = 0;
     std::vector<uint8_t> last_ata_payload;
+    std::function<void()> before_read;
     std::function<void()> before_write;
     std::function<void()> before_identify;
     std::function<void()> during_firmware_command;

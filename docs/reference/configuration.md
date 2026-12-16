@@ -70,9 +70,10 @@ basenames include a UTC timestamp and the device basename.
 
 The CLI writes only when `--certificate` is supplied. An existing directory,
 or a path ending in `/`, gets an automatically named pair. Any other path is a
-basename; the writer appends `.json` and `.txt`, creates parent directories,
-and replaces existing files with the same names. The pair is not written
-atomically, so a failure can leave only one file.
+basename. The writer appends `.json` and `.txt` and creates parent directories.
+It stages both files with owner-only permissions and refuses to replace
+existing files. Each rename is atomic. An interruption between publishing the
+text and JSON files can leave a lone text file.
 
 The JSON structure is:
 

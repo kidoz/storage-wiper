@@ -252,7 +252,8 @@ auto MainWindow::request_close() -> bool {
         "software wipes. "
         "A cancelled software wipe can leave data partially erased."};
     if (view_model_->has_uncancellable_operations()) {
-        body += "\n\nFirmware erases cannot be stopped once accepted by the device. Stopping keeps "
+        body += "\n\nFirmware erases and jobs started by other connections cannot be stopped here. "
+                "Stopping keeps "
                 "this window "
                 "open until they finish.";
     }

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -62,7 +63,7 @@ public:
         snapshot.progress.total_bytes = plan.device.disk.size_bytes;
         snapshot.progress.verification_enabled = plan.verify;
         snapshot.progress.status = "Starting wipe...";
-        jobs_.emplace(plan.id, Entry{std::move(snapshot), std::nullopt, std::move(sender)});
+        jobs_.emplace(plan.id, Entry{std::move(snapshot), std::nullopt, sender, {sender}});
         active_by_path_[plan.device.disk.path] = plan.id;
         return {};
     }
@@ -143,11 +144,34 @@ public:
         return result;
     }
 
+    // Called only for an authorized GetWipeJobs. Subscribe to current jobs only.
+    auto observe(const std::string& sender) -> std::vector<WipeJobSnapshot> {
+        auto result = snapshots();
+        for (auto& job : result) {
+            if (!job.progress.is_complete) {
+                jobs_.at(job.plan.id).observers.insert(sender);
+                job.plan.firmware.cancellable =
+                    cancellation_target(job.plan.id, sender).has_value();
+            }
+        }
+        return result;
+    }
+
+    void disconnect(const std::string& sender) {
+        for (auto& [id, entry] : jobs_)
+            entry.observers.erase(sender);
+    }
+
+    auto observers(const std::string& id) const -> const std::set<std::string>& {
+        return jobs_.at(id).observers;
+    }
+
 private:
     struct Entry {
         WipeJobSnapshot snapshot;
         std::optional<Clock::time_point> completed;
         std::string sender;
+        std::set<std::string> observers;
     };
     std::map<std::string, Entry> jobs_;
     std::map<std::string, std::string> active_by_path_;

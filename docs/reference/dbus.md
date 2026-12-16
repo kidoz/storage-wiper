@@ -223,9 +223,11 @@ percentage. The terminal bad-block count represents unwritable sectors in the
 final pass, not a sum across passes. The in-process `WipeProgress` model's
 `verification_mismatches` field is not transmitted by this signal.
 
-Signals are broadcast on the system bus, rather than addressed only to the
-requesting client. Local users able to observe the bus can see device paths,
-sizes, and progress timing. Clients distinguish concurrent operations by plan ID and path.
+The helper sends progress directly to the initiating D-Bus connection and to
+connections authorized through `GetWipeJobs` while that job is active. Each
+subscription covers only jobs present in that snapshot. Disconnecting ends
+the subscription. Only the original connection can request cancellation,
+subject to the wipe authorization check.
 
 ## Authorization
 

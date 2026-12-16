@@ -217,30 +217,30 @@ void emit_wipe_progress(const std::string& plan_id, const std::string& device_pa
     if (!g_connection)
         return;
 
-    GError* error = nullptr;
-    g_dbus_connection_emit_signal(
-        g_connection,
-        nullptr,  // broadcast to all
-        DBUS_PATH, DBUS_INTERFACE, "PreparedWipeProgress",
-        g_variant_new(
-            "(s@(sdiisbbstttxbbbdt))", plan_id.c_str(),
+    for (const auto& destination : g_wipe_jobs.observers(plan_id)) {
+        GError* error = nullptr;
+        g_dbus_connection_emit_signal(
+            g_connection, destination.c_str(), DBUS_PATH, DBUS_INTERFACE, "PreparedWipeProgress",
             g_variant_new(
-                dbus_signatures::WIPE_PROGRESS, device_path.c_str(), progress.percentage,
-                progress.current_pass, progress.total_passes, progress.status.c_str(),
-                progress.is_complete ? TRUE : FALSE, progress.has_error ? TRUE : FALSE,
-                progress.error_message.c_str(), static_cast<guint64>(progress.bytes_written),
-                static_cast<guint64>(progress.total_bytes),
-                static_cast<guint64>(progress.speed_bytes_per_sec),
-                static_cast<gint64>(progress.estimated_seconds_remaining),
-                progress.verification_enabled ? TRUE : FALSE,
-                progress.verification_in_progress ? TRUE : FALSE,
-                progress.verification_passed ? TRUE : FALSE, progress.verification_percentage,
-                static_cast<guint64>(progress.bad_block_count))),
-        &error);
+                "(s@(sdiisbbstttxbbbdt))", plan_id.c_str(),
+                g_variant_new(
+                    dbus_signatures::WIPE_PROGRESS, device_path.c_str(), progress.percentage,
+                    progress.current_pass, progress.total_passes, progress.status.c_str(),
+                    progress.is_complete ? TRUE : FALSE, progress.has_error ? TRUE : FALSE,
+                    progress.error_message.c_str(), static_cast<guint64>(progress.bytes_written),
+                    static_cast<guint64>(progress.total_bytes),
+                    static_cast<guint64>(progress.speed_bytes_per_sec),
+                    static_cast<gint64>(progress.estimated_seconds_remaining),
+                    progress.verification_enabled ? TRUE : FALSE,
+                    progress.verification_in_progress ? TRUE : FALSE,
+                    progress.verification_passed ? TRUE : FALSE, progress.verification_percentage,
+                    static_cast<guint64>(progress.bad_block_count))),
+            &error);
 
-    if (error) {
-        LOG_ERROR("Helper", std::format("Failed to emit signal: {}", error->message));
-        g_error_free(error);
+        if (error) {
+            LOG_ERROR("Helper", std::format("Failed to emit signal: {}", error->message));
+            g_error_free(error);
+        }
     }
 }
 
@@ -483,7 +483,7 @@ void handle_cancel_wipe(GDBusMethodInvocation* invocation, GVariant*) {
 void handle_get_wipe_jobs(GDBusMethodInvocation* invocation) {
     GVariantBuilder jobs;
     g_variant_builder_init(&jobs, G_VARIANT_TYPE("aa{sv}"));
-    for (const auto& job : g_wipe_jobs.snapshots()) {
+    for (const auto& job : g_wipe_jobs.observe(g_dbus_method_invocation_get_sender(invocation))) {
         g_variant_builder_add_value(&jobs, wipe_job_variant::encode(job));
     }
     g_dbus_method_invocation_return_value(invocation, g_variant_new("(aa{sv})", &jobs));
@@ -654,6 +654,7 @@ void on_name_acquired(GDBusConnection* connection, const gchar* name, gpointer /
             g_variant_get(parameters, "(&s&s&s)", &name, &old_owner, &new_owner);
             if (name[0] == ':' && old_owner[0] != '\0' && new_owner[0] == '\0') {
                 g_wipe_plans.remove_sender(name);
+                g_wipe_jobs.disconnect(name);
                 cancel_authorizations(name);
             }
         },

@@ -117,7 +117,7 @@ public:
      *
      * The expected pattern depends on the algorithm's final pass:
      * - ZeroFill: expects all zeros
-     * - RandomFill: statistical check for entropy
+     * - RandomFill: SHA-256 of the intended final pass
      * - Multi-pass algorithms: verify final pattern
      */
     [[nodiscard]] virtual bool verify(int fd, uint64_t size, ProgressCallback callback,

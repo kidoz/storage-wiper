@@ -541,6 +541,18 @@ TEST_F(WipeServiceIoTest, FormatDoesNotRequireSanitizeLogAccess) {
     EXPECT_FALSE(progress.back().has_error);
 }
 
+TEST_F(WipeServiceIoTest, CancellationDuringReadbackIsNotAMismatch) {
+    io.before_read = [this] {
+        EXPECT_TRUE(service->cancel_operation(TARGET));
+    };
+    ASSERT_TRUE(service->wipe_disk(TARGET, WipeAlgorithm::ZERO_FILL, callback(), true));
+    wait_for_completion();
+    ASSERT_EQ(terminals(), 1u);
+    EXPECT_TRUE(progress.back().has_error);
+    EXPECT_FALSE(progress.back().verification_passed);
+    EXPECT_NE(progress.back().status.find("verification cancelled"), std::string::npos);
+}
+
 TEST_F(WipeServiceIoTest, UnwritableSectorsFailEvenWhenReadBackMatches) {
     // The media already contains zeros, so read-back passes even though every
     // new write fails. The terminal result must still disclose the failed wipe.
@@ -564,6 +576,32 @@ TEST_F(WipeServiceIoTest, MultiPassCompletionRetainsPassCountAndSize) {
     EXPECT_EQ(progress.back().current_pass, 7);
     EXPECT_EQ(progress.back().total_bytes, 2'048u);
     EXPECT_EQ(progress.back().bytes_written, 2'048u);
+}
+
+TEST_F(WipeServiceIoTest, ConcurrentRandomWipesVerifyTheirOwnFinalPasses) {
+    std::promise<void> release;
+    auto ready = release.get_future().share();
+    std::atomic<int> readers{0};
+    io.before_read = [&] {
+        ++readers;
+        ready.wait();
+    };
+    EXPECT_TRUE(service->wipe_disk(TARGET, WipeAlgorithm::RANDOM_FILL, callback(), true));
+    EXPECT_TRUE(service->wipe_disk(SIBLING, WipeAlgorithm::RANDOM_FILL, callback(), true));
+    EXPECT_TRUE(ThreadingTestHelper::WaitUntil([&] { return readers.load() == 2; }));
+    release.set_value();
+    EXPECT_TRUE(ThreadingTestHelper::WaitUntil([&] {
+        return !service->is_operation_in_progress(TARGET) &&
+               !service->is_operation_in_progress(SIBLING);
+    }));
+    service.reset();
+    EXPECT_EQ(terminals(), 2u);
+    EXPECT_EQ(std::ranges::count_if(progress,
+                                    [](const auto& p) {
+                                        return p.is_complete && !p.has_error &&
+                                               p.verification_passed;
+                                    }),
+              2);
 }
 
 TEST_F(WipeServiceIoTest, DifferentDevicesRunTogetherAndControllerEraseCannotOverlap) {

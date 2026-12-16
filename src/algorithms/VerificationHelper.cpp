@@ -97,7 +97,7 @@ auto verify_pattern(int fd, uint64_t size, uint8_t pattern, ProgressCallback cal
     return !mismatch_found && !cancel_flag.load();
 }
 
-auto verify_random(int fd, uint64_t size, ProgressCallback callback,
+auto verify_digest(int fd, uint64_t size, const std::string& expected, ProgressCallback callback,
                    const std::atomic<bool>& cancel_flag) -> bool {
     if (size == 0)
         return true;
@@ -107,7 +107,7 @@ auto verify_random(int fd, uint64_t size, ProgressCallback callback,
     }
 
     std::vector<uint8_t> buffer(VERIFY_BUFFER_SIZE);
-    std::array<uint64_t, 256> counts{};
+    Checksum actual{g_checksum_new(G_CHECKSUM_SHA256), g_checksum_free};
     uint64_t verified = 0;
 
     while (verified < size && !cancel_flag.load()) {
@@ -118,9 +118,7 @@ auto verify_random(int fd, uint64_t size, ProgressCallback callback,
             return false;  // Read error
         }
 
-        for (ssize_t i = 0; i < bytes_read; ++i) {
-            ++counts[buffer[static_cast<size_t>(i)]];
-        }
+        g_checksum_update(actual.get(), buffer.data(), bytes_read);
 
         verified += static_cast<uint64_t>(bytes_read);
         emit_progress(callback, verified, size);
@@ -130,14 +128,7 @@ auto verify_random(int fd, uint64_t size, ProgressCallback callback,
         return false;
     }
 
-    const double expected = static_cast<double>(verified) / 256.0;
-    double chi_squared = 0.0;
-    for (const auto count : counts) {
-        const double diff = static_cast<double>(count) - expected;
-        chi_squared += (diff * diff) / expected;
-    }
-
-    return chi_squared < CHI_SQUARED_UNIFORMITY_LIMIT;
+    return expected == g_checksum_get_string(actual.get());
 }
 
 }  // namespace verification

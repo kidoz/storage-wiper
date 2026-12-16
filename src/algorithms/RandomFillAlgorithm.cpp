@@ -10,6 +10,9 @@
 
 bool RandomFillAlgorithm::execute(int fd, uint64_t size, ProgressCallback callback,
                                   const std::atomic<bool>& cancel_flag) {
+    expected_digest_.clear();
+    verification::Checksum digest{capture_digest_ ? g_checksum_new(G_CHECKSUM_SHA256) : nullptr,
+                                  g_checksum_free};
     // Handle zero-size case
     if (size == 0) {
         return true;
@@ -33,6 +36,8 @@ bool RandomFillAlgorithm::execute(int fd, uint64_t size, ProgressCallback callba
         }
         bad_blocks += bad;
 
+        if (digest)
+            g_checksum_update(digest.get(), buffer.data(), static_cast<gssize>(to_write));
         written += result;
 
         if (callback) {
@@ -49,10 +54,13 @@ bool RandomFillAlgorithm::execute(int fd, uint64_t size, ProgressCallback callba
         }
     }
 
+    if (digest && written == size && !cancel_flag.load())
+        expected_digest_ = g_checksum_get_string(digest.get());
     return !cancel_flag.load();
 }
 
 bool RandomFillAlgorithm::verify(int fd, uint64_t size, ProgressCallback callback,
                                  const std::atomic<bool>& cancel_flag) {
-    return verification::verify_random(fd, size, std::move(callback), cancel_flag);
+    return verification::verify_digest(fd, size, expected_digest_, std::move(callback),
+                                       cancel_flag);
 }

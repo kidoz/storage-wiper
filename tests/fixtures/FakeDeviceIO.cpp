@@ -55,6 +55,8 @@ auto FakeDeviceIO::close(int fd) -> int {
 }
 
 auto FakeDeviceIO::read(int fd, void* buffer, size_t count) -> ssize_t {
+    if (before_read)
+        before_read();
     std::lock_guard lock(mutex_);
     auto& descriptor = descriptors_.at(fd);
     const auto& bytes = devices.at(descriptor.path).bytes;

@@ -284,6 +284,28 @@ TEST_F(HelperAuthorizationTest, DuplicateQueuedApprovalsDispatchAndReplyExactlyO
     EXPECT_EQ(reply.completions, 1);
 }
 
+TEST_F(HelperAuthorizationTest, AuthorizedSecondConnectionCannotConsumeOwnersPlan) {
+    WipePlan plan;
+    plan.id = "pending-plan";
+    auto* owner = clients.front();
+    ASSERT_TRUE(plans.insert(g_dbus_connection_get_unique_name(owner), plan));
+
+    auto& other = call(add_client(), "StartPreparedWipe");
+    ASSERT_TRUE(pump_until([&] { return decisions.size() == 1; }));
+    auth::verify_caller_and_dispatch(decisions.front());
+    ASSERT_TRUE(pump_until([&] { return other.completions == 1; }));
+    EXPECT_EQ(other.error, nullptr);
+    EXPECT_FALSE(other.success);
+    EXPECT_EQ(wipe_starts, 0);
+
+    auto& original = call(owner, "StartPreparedWipe");
+    ASSERT_TRUE(pump_until([&] { return decisions.size() == 2; }));
+    auth::verify_caller_and_dispatch(decisions.back());
+    ASSERT_TRUE(pump_until([&] { return original.completions == 1; }));
+    EXPECT_TRUE(original.success);
+    EXPECT_EQ(wipe_starts, 1);
+}
+
 TEST_F(HelperAuthorizationTest, DiscardDuringPendingAuthorizationPreventsStartingWipe) {
     WipePlan plan;
     plan.id = "pending-plan";

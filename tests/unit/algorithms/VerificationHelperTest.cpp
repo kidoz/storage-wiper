@@ -5,8 +5,9 @@
 
 #include "algorithms/VerificationHelper.hpp"
 
+#include "algorithms/DoD522022MAlgorithm.hpp"
+#include "algorithms/RandomFillAlgorithm.hpp"
 #include "fixtures/TestFixtures.hpp"
-#include "util/SecureRandom.hpp"
 
 #include <gtest/gtest.h>
 
@@ -59,56 +60,25 @@ TEST_F(VerificationHelperTest, VerifyPattern_WrongPattern_Fails) {
     EXPECT_FALSE(verification::verify_pattern(file.fd(), TEST_SIZE, 0x55, nullptr, cancel_flag));
 }
 
-TEST_F(VerificationHelperTest, VerifyRandom_CsprngData_Passes) {
-    std::vector<uint8_t> data(TEST_SIZE);
-    util::secure_random_fill(std::as_writable_bytes(std::span{data}));
-    WriteBytes(data);
-
-    EXPECT_TRUE(verification::verify_random(file.fd(), TEST_SIZE, nullptr, cancel_flag));
-}
-
-TEST_F(VerificationHelperTest, VerifyRandom_AllZeros_Fails) {
-    std::vector<uint8_t> zeros(TEST_SIZE, 0x00);
-    WriteBytes(zeros);
-
-    EXPECT_FALSE(verification::verify_random(file.fd(), TEST_SIZE, nullptr, cancel_flag));
-}
-
-TEST_F(VerificationHelperTest, VerifyRandom_RepeatingText_Fails) {
-    // Structured, non-uniform data must fail the chi-squared test.
-    std::vector<uint8_t> data(TEST_SIZE);
-    const std::string text = "residual filesystem data ";
-    for (size_t i = 0; i < data.size(); ++i) {
-        data[i] = static_cast<uint8_t>(text[i % text.size()]);
+TEST_F(VerificationHelperTest, RandomFinalPassRequiresExactReadback) {
+    RandomFillAlgorithm random;
+    DoD522022MAlgorithm dod;
+    for (IWipeAlgorithm* algorithm : std::array<IWipeAlgorithm*, 2>{&random, &dod}) {
+        ASSERT_TRUE(file.seek_start());
+        constexpr size_t length = 5 * TEST_SIZE + 17;
+        ASSERT_TRUE(algorithm->execute(file.fd(), length, nullptr, cancel_flag));
+        EXPECT_TRUE(algorithm->verify(file.fd(), length, CreateCapturingCallback(), cancel_flag));
+        ASSERT_FALSE(captured_progress.empty());
+        EXPECT_DOUBLE_EQ(captured_progress.back().verification_percentage, 100.0);
+        std::vector<uint8_t> data(length);
+        ASSERT_EQ(pread(file.fd(), data.data(), length, 0), static_cast<ssize_t>(length));
+        auto different =
+            std::find_if(data.begin(), data.end(), [&](auto byte) { return byte != data.front(); });
+        ASSERT_NE(different, data.end());
+        std::iter_swap(data.begin(), different);
+        ASSERT_EQ(pwrite(file.fd(), data.data(), length, 0), static_cast<ssize_t>(length));
+        EXPECT_FALSE(algorithm->verify(file.fd(), length, nullptr, cancel_flag));
     }
-    WriteBytes(data);
-
-    EXPECT_FALSE(verification::verify_random(file.fd(), TEST_SIZE, nullptr, cancel_flag));
-}
-
-TEST_F(VerificationHelperTest, VerifyRandom_ZeroSize_Passes) {
-    EXPECT_TRUE(verification::verify_random(file.fd(), 0, nullptr, cancel_flag));
-}
-
-TEST_F(VerificationHelperTest, VerifyRandom_Cancelled_Fails) {
-    std::vector<uint8_t> data(TEST_SIZE);
-    util::secure_random_fill(std::as_writable_bytes(std::span{data}));
-    WriteBytes(data);
-
-    cancel_flag.store(true);
-    EXPECT_FALSE(verification::verify_random(file.fd(), TEST_SIZE, nullptr, cancel_flag));
-}
-
-TEST_F(VerificationHelperTest, VerifyRandom_EmitsProgress) {
-    std::vector<uint8_t> data(TEST_SIZE);
-    util::secure_random_fill(std::as_writable_bytes(std::span{data}));
-    WriteBytes(data);
-
-    EXPECT_TRUE(
-        verification::verify_random(file.fd(), TEST_SIZE, CreateCapturingCallback(), cancel_flag));
-    ASSERT_FALSE(captured_progress.empty());
-    EXPECT_TRUE(captured_progress.back().verification_in_progress);
-    EXPECT_DOUBLE_EQ(captured_progress.back().verification_percentage, 100.0);
 }
 
 }  // namespace

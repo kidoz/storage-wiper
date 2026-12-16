@@ -28,6 +28,20 @@ auto finished_progress() -> WipeProgress {
     return p;
 }
 
+TEST(WipeJobRegistryTest, OnlyOwnerCanCancelAndObserversAreScopedToCurrentJobs) {
+    WipeJobRegistry jobs;
+    const auto plan = job_plan();
+    ASSERT_TRUE(jobs.begin(plan, ":1.1"));
+    EXPECT_EQ(jobs.observers(plan.id).size(), 1u);
+    EXPECT_FALSE(jobs.observe(":1.2").at(0).plan.firmware.cancellable);
+    EXPECT_TRUE(jobs.observe(":1.1").at(0).plan.firmware.cancellable);
+    EXPECT_TRUE(jobs.observers(plan.id).contains(":1.2"));
+    ASSERT_TRUE(jobs.begin(job_plan(1), ":1.1"));
+    EXPECT_FALSE(jobs.observers(job_plan(1).id).contains(":1.2"));
+    jobs.disconnect(":1.2");
+    EXPECT_FALSE(jobs.observers(plan.id).contains(":1.2"));
+}
+
 TEST(WipeJobRegistryTest, ReconnectSnapshotPreservesIdentityProgressAndOriginalTimes) {
     WipeJobRegistry jobs;
     const WipeJobRegistry::Time start{.steady = WipeJobRegistry::Clock::now(),

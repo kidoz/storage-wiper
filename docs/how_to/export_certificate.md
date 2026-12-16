@@ -34,9 +34,9 @@ trailing slash that is not an existing directory is a basename: `report` writes
 `report.json` and `report.txt`. Do not add `.json` to a basename unless you want
 an additional `.json` extension.
 
-Keep the certificate destination on storage outside the wipe scope. Reusing a
-basename replaces its files. The helper does not retain an exportable history;
-the CLI has no command to reconstruct a certificate for an earlier wipe.
+Keep the certificate destination on storage outside the wipe scope. Choose a
+fresh basename for each export. Existing files are preserved and a name
+collision causes the export to fail. The CLI has no command to reconstruct a certificate for an earlier wipe.
 
 ## Validate and retain the record
 

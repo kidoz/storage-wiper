@@ -46,9 +46,8 @@ on controllers with multiple NVMe namespaces.
 Storage Wiper implements readback verification for three algorithms:
 
 - **Zero Fill:** compare the read content against zero.
-- **Random Fill and DoD:** check the final random-data content with a
-  chi-squared entropy test. This evaluates distribution rather than comparing
-  every byte against a saved random stream.
+- **Random Fill and DoD** compute SHA-256 over the intended final pass and
+  compare it with SHA-256 of the full readback before discard.
 
 The remaining algorithms have no supported readback verification in this
 implementation. Requesting it does not create a generic additional check;

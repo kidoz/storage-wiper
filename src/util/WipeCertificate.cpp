@@ -7,9 +7,14 @@
 
 #include "util/JsonEscape.hpp"
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <format>
-#include <fstream>
 
 namespace util {
 
@@ -221,28 +226,52 @@ auto write_certificate_to_base(const std::filesystem::path& base, const WipeCert
         }
     }
 
+    // Stage both outputs before publishing either. Never truncate an existing
+    // audit record. JSON is the commit marker and is published last.
+    struct StagedFile {
+        std::string path;
+        ~StagedFile() {
+            if (!path.empty())
+                ::unlink(path.c_str());
+        }
+        bool write_contents(const std::string& destination, std::string_view contents) {
+            auto pattern = destination + ".XXXXXX";
+            const int fd = ::mkostemp(pattern.data(), O_CLOEXEC);
+            if (fd < 0)
+                return false;
+            path = std::move(pattern);
+            while (!contents.empty()) {
+                const auto count = ::write(fd, contents.data(), contents.size());
+                if (count < 0 && errno == EINTR)
+                    continue;
+                if (count <= 0)
+                    break;
+                contents.remove_prefix(static_cast<size_t>(count));
+            }
+            const bool flushed = contents.empty() && ::fsync(fd) == 0;
+            return ::close(fd) == 0 && flushed;
+        }
+        bool publish(const std::string& destination) {
+            if (::renameat2(AT_FDCWD, path.c_str(), AT_FDCWD, destination.c_str(),
+                            RENAME_NOREPLACE) != 0)
+                return false;
+            path.clear();
+            return true;
+        }
+    };
     const auto json_path = base.string() + ".json";
-    {
-        std::ofstream file{json_path, std::ios::trunc};
-        if (!file) {
-            return std::unexpected("cannot write " + json_path);
-        }
-        file << wipe_certificate_json(data);
-        if (!file) {
-            return std::unexpected("failed to write " + json_path);
-        }
-    }
-
     const auto text_path = base.string() + ".txt";
-    {
-        std::ofstream file{text_path, std::ios::trunc};
-        if (!file) {
-            return std::unexpected("cannot write " + text_path);
-        }
-        file << wipe_certificate_text(data);
-        if (!file) {
-            return std::unexpected("failed to write " + text_path);
-        }
+    StagedFile json, text;
+    if (!json.write_contents(json_path, wipe_certificate_json(data)) ||
+        !text.write_contents(text_path, wipe_certificate_text(data))) {
+        return std::unexpected("cannot stage certificate at " + base.string());
+    }
+    if (!text.publish(text_path))
+        return std::unexpected("cannot create " + text_path + " without replacing existing files");
+    if (!json.publish(json_path)) {
+        if (::unlink(text_path.c_str()) != 0)
+            return std::unexpected("incomplete certificate at " + text_path);
+        return std::unexpected("cannot create " + json_path + " without replacing existing files");
     }
 
     return base;

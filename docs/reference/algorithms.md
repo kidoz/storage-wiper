@@ -27,8 +27,8 @@ for the meaning and limits of these labels.
 ## Verification behavior
 
 Zero Fill reads the device and compares against zero. Random Fill and DoD use
-a chi-squared entropy check on the final random-data content; they do not
-compare with a stored copy of the generated random stream.
+SHA-256 to compare the generated final pass with the complete readback.
+Each job keeps its own digest when verification is enabled.
 
 Requesting verification for an unsupported algorithm results in
 `verification_enabled: false`. It does not add a generic verification pass.

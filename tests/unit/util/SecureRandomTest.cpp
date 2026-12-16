@@ -47,7 +47,7 @@ TEST(SecureRandom, TwoCalls_ProduceDifferentOutput) {
 }
 
 TEST(SecureRandom, LargeFill_PassesChiSquared) {
-    // Share VerificationHelper::verify_random's limit: 1 MiB sample,
+    // Uniformity check for a 1 MiB sample,
     // chi-squared(255, p = 0.001) = 330.5. Healthy CSPRNG output passes with
     // overwhelming probability.
     constexpr std::size_t SIZE = 1 << 20;  // 1 MiB
@@ -66,7 +66,7 @@ TEST(SecureRandom, LargeFill_PassesChiSquared) {
         chi_squared += (diff * diff) / expected;
     }
 
-    EXPECT_LT(chi_squared, verification::CHI_SQUARED_UNIFORMITY_LIMIT)
+    EXPECT_LT(chi_squared, 330.5)
         << "1 MiB sample failed chi-squared(255, 0.001); CSPRNG output looks non-uniform.";
 
     // No single byte should dominate; healthy output is ~0.39% per value.

@@ -182,6 +182,43 @@ TEST(WipeCertificateWriteTest, WritesJsonAndTxtToExplicitBase) {
     EXPECT_NE(text.str().find("WIPE CERTIFICATE"), std::string::npos);
 }
 
+TEST(WipeCertificateWriteTest, PreservesExistingRecordAndRollsBackCompanion) {
+    TempDir dir;
+    ASSERT_TRUE(dir.valid());
+    const auto base = dir.path() / "record";
+    std::ofstream{dir.path() / "record.json"} << "original";
+    EXPECT_FALSE(util::write_certificate_to_base(base, sample_data()));
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "record.txt"));
+    std::string content;
+    std::ifstream{dir.path() / "record.json"} >> content;
+    EXPECT_EQ(content, "original");
+    EXPECT_EQ(std::distance(std::filesystem::directory_iterator(dir.path()),
+                            std::filesystem::directory_iterator{}),
+              1);
+}
+
+TEST(WipeCertificateWriteTest, RetryAfterTextCollisionPublishesPrivatePair) {
+    TempDir dir;
+    ASSERT_TRUE(dir.valid());
+    const auto base = dir.path() / "record";
+    const auto text = dir.path() / "record.txt";
+    const auto json = dir.path() / "record.json";
+    std::ofstream{text} << "original";
+    ASSERT_FALSE(util::write_certificate_to_base(base, sample_data()));
+    EXPECT_FALSE(std::filesystem::exists(json));
+    std::string content;
+    std::ifstream{text} >> content;
+    EXPECT_EQ(content, "original");
+    ASSERT_TRUE(std::filesystem::remove(text));
+    ASSERT_TRUE(util::write_certificate_to_base(base, sample_data()));
+    for (const auto& file : {text, json}) {
+        using Permissions = std::filesystem::perms;
+        EXPECT_EQ(std::filesystem::status(file).permissions() &
+                      (Permissions::group_all | Permissions::others_all),
+                  Permissions::none);
+    }
+}
+
 TEST(WipeCertificateWriteTest, AutoNamesContainDevice) {
     TempDir dir;
     ASSERT_TRUE(dir.valid());
