@@ -4,9 +4,14 @@ All notable changes to Storage Wiper are documented here.
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-16
+
 ### Changed
 
 - Updated the Arch Linux package to 1.7.0.
+- Redesigned the full-color and symbolic application icons around a drive
+  platter and eraser design, with an accessible title.
+- Organized the changelog by change type under versioned releases.
 
 ## [1.7.0] - 2026-12-16
 

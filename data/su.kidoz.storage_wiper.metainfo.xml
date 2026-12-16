@@ -88,6 +88,15 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.7.1" date="2026-12-16">
+      <description>
+        <p>Icon refresh: redesigned full-color and symbolic application icons, with the changelog organized by change type:</p>
+        <ul>
+          <li>The application icon shows a drive enclosure and platter with an eraser, and the symbolic icon uses a matching monochrome drive-and-eraser silhouette</li>
+          <li>Both icons carry an accessible Storage Wiper title, and the changelog groups entries under Added, Changed, Fixed and Security headings</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.0" date="2026-12-16">
       <description>
         <p>Feature release: exact SHA-256 readback verification for random passes, typed wipe outcomes over D-Bus, CLI and certificates, recipient-scoped progress signals, bounded ViewModel workers, and generated D-Bus bindings:</p>
