@@ -1,7 +1,7 @@
 # Maintainer: Aleksandr Pavlov <ckidoz@gmail.com>
 
 pkgname=storage-wiper
-pkgver=1.6.0
+pkgver=1.7.0
 pkgrel=1
 pkgdesc='Secure disk wiping tool with GTK4/libadwaita interface and DoD-compliant algorithms'
 arch=('x86_64')
@@ -25,7 +25,7 @@ checkdepends=(
   'xorg-server-xvfb'
 )
 source=("$pkgname-$pkgver.tar.gz::https://github.com/kidoz/storage-wiper/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('1a539d3cafff817884fc780bbf9937349f8bd3e2d97e930319f41527b9535702')
+sha256sums=('8714e94b8c58937c315fd4a05d55a895b970b7855f332edc5a033c897c90e73e')
 
 build() {
   arch-meson "$pkgname-$pkgver" build
