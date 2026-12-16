@@ -217,6 +217,27 @@ build-tsan:
     meson configure {{build_dir}} -Dbuildtype=debug -Db_sanitize=thread
     meson compile -C {{build_dir}}
 
+# Run with a matching TSan-instrumented GLib build (see docs/how_to/run_checks.md)
+test-tsan glib_build tsan_build="build-tsan":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    glib={{quote(absolute_path(glib_build))}}
+    build={{quote(tsan_build)}}
+    for lib in glib gobject gmodule gio; do
+        library="$glib/$lib/lib$lib-2.0.so.0"
+        if ! nm -D "$library" | grep -w __tsan_init >/dev/null; then
+            echo "Missing TSan instrumentation in $library" >&2
+            exit 1
+        fi
+    done
+    options=(-Dbuildtype=debug -Denable_tests=true -Db_sanitize=thread)
+    if [[ -f "$build/meson-private/coredata.dat" ]]; then
+        options+=(--reconfigure)
+    fi
+    meson setup "$build" "${options[@]}"
+    meson test -C "$build" --timeout-multiplier 3 --print-errorlogs \
+        --wrapper "env LD_LIBRARY_PATH='$glib/glib:$glib/gio:$glib/gmodule:$glib/gobject'"
+
 # Run tests with ASAN
 test-asan: build-asan
     @meson configure {{build_dir}} -Denable_tests=true >/dev/null

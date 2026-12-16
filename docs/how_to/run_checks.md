@@ -93,6 +93,31 @@ ThreadSanitizer requires its own build with `-Db_sanitize=thread`. Do not combin
 it with AddressSanitizer. See the [build reference](../reference/build.md#options)
 for built-in options and the existing sanitizer recipes.
 
+### Check GLib callbacks with ThreadSanitizer
+
+An uninstrumented system GLib can hide synchronization from TSan when worker
+threads hand callbacks to the main loop. This can produce race reports in
+the callback or the D-Bus sender lookup. Recheck with the same GLib version
+built with TSan and the same compiler as the application. Keep investigating
+any remaining reports.
+
+Use an unpacked GLib source tree matching `pkg-config --modversion glib-2.0`.
+The following commands were tested with GLib 2.90.2. Install the GTK test
+prerequisites before configuring to include window lifecycle tests.
+
+```bash
+meson setup build-glib-tsan /path/to/glib-source -Db_sanitize=thread \
+  -Dtests=false -Dintrospection=disabled -Ddocumentation=false \
+  -Dman-pages=disabled -Dsysprof=disabled -Ddefault_library=shared
+meson compile -C build-glib-tsan gio-2.0
+just test-tsan build-glib-tsan
+```
+
+The recipe checks the four shared libraries for TSan instrumentation, builds
+the project tests in `build-tsan`, and sets the library search path only for
+the test commands. It requires GNU `nm` and uses no race suppressions.
+Pass a second argument to select another project test build directory.
+
 ## Run Valgrind
 
 With a debug build and Valgrind installed:
