@@ -41,10 +41,10 @@ public:
 
     /**
      * @brief Mark the operation as complete
-     * @param success Whether the operation succeeded
+     * @param outcome Terminal result reported by the helper
      * @param message Final status message
      */
-    void complete(bool success, const std::string& message);
+    void complete(WipeOutcome outcome, const std::string& message);
 
     /**
      * @brief Enable or disable ANSI color output

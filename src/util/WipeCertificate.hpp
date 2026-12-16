@@ -46,7 +46,7 @@ struct WipeCertificateData {
     bool is_partition = false;     ///< True when a single partition was wiped
     std::string parent_disk;       ///< Parent disk of the partition, empty otherwise
     uint64_t bad_block_count = 0;  ///< Sectors that could not be overwritten
-    bool success = false;
+    WipeOutcome outcome = WipeOutcome::UNKNOWN;
     std::string tool_version;
 };
 
@@ -59,6 +59,8 @@ struct WipeCertificateData {
  * @brief Compact filesystem-safe timestamp ("20260904-123456") for file names
  */
 [[nodiscard]] auto certificate_timestamp(std::chrono::system_clock::time_point time) -> std::string;
+
+void apply_wipe_result(WipeCertificateData& data, const WipeProgress& progress);
 
 void apply_wipe_plan(WipeCertificateData& data, const WipePlan& plan);
 

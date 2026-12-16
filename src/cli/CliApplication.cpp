@@ -353,12 +353,8 @@ auto CliApplication::cmd_wipe(const CliOptions& options) -> int {
 
     // Track completion
     std::atomic<bool> complete{false};
-    std::atomic<bool> success{false};
+    WipeProgress terminal;
     std::atomic<uint64_t> peak_speed{0};
-    std::atomic<bool> verification_enabled_reported{false};
-    std::atomic<bool> verification_passed{false};
-    std::atomic<uint64_t> bad_blocks_total{0};
-    std::string final_message;
 
     const auto start_wall = std::chrono::system_clock::now();
     const auto start_steady = std::chrono::steady_clock::now();
@@ -366,16 +362,9 @@ auto CliApplication::cmd_wipe(const CliOptions& options) -> int {
     // Progress callback
     auto callback = [&](const WipeProgress& p) {
         peak_speed.store(std::max(peak_speed.load(), p.speed_bytes_per_sec));
-        bad_blocks_total.store(p.bad_block_count);
         if (p.is_complete) {
+            terminal = p;
             complete.store(true);
-            success.store(wipe_succeeded(p));
-            verification_enabled_reported.store(p.verification_enabled);
-            verification_passed.store(p.verification_passed);
-            final_message = p.status;
-            if (p.has_error && !p.error_message.empty()) {
-                final_message = p.error_message;
-            }
         } else {
             progress.update(p);
         }
@@ -412,10 +401,13 @@ auto CliApplication::cmd_wipe(const CliOptions& options) -> int {
         std::this_thread::sleep_for(std::chrono::milliseconds{50});
     }
 
-    progress.complete(success.load(), final_message);
+    const auto outcome = wipe_outcome(terminal);
+    const bool success = outcome == WipeOutcome::SUCCESS;
+    progress.complete(outcome, !success && !terminal.error_message.empty() ? terminal.error_message
+                                                                           : terminal.status);
 
     // Write the wipe certificate on success
-    if (success.load() && !options.certificate_path.empty()) {
+    if (success && !options.certificate_path.empty()) {
         util::WipeCertificateData data{};
         util::apply_wipe_plan(data, plan);
         data.algorithm_name = client_->get_algorithm_name(*algo);
@@ -428,10 +420,7 @@ auto CliApplication::cmd_wipe(const CliOptions& options) -> int {
                                       std::chrono::steady_clock::now() - start_steady)
                                       .count());
         data.peak_speed_bytes_per_sec = peak_speed.load();
-        data.verification_enabled = verification_enabled_reported.load();
-        data.verification_passed = verification_passed.load();
-        data.bad_block_count = bad_blocks_total.load();
-        data.success = success.load();
+        util::apply_wipe_result(data, terminal);
         data.tool_version = PROJECT_VERSION;
 
         namespace fs = std::filesystem;
@@ -453,7 +442,7 @@ auto CliApplication::cmd_wipe(const CliOptions& options) -> int {
         }
     }
 
-    return success.load() ? 0 : 1;
+    return success ? 0 : 1;
 }
 
 auto CliApplication::parse_algorithm(const std::string& name) -> std::optional<WipeAlgorithm> {

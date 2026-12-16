@@ -92,7 +92,8 @@ void ProgressDisplay::update(const WipeProgress& progress) {
     std::cout << status_line << std::flush;
 }
 
-void ProgressDisplay::complete(bool success, const std::string& message) {
+void ProgressDisplay::complete(WipeOutcome outcome, const std::string& message) {
+    const bool success = outcome == WipeOutcome::SUCCESS;
     clear_line();
     std::cout << "\n";
 
@@ -100,7 +101,7 @@ void ProgressDisplay::complete(bool success, const std::string& message) {
         std::cout << (success ? GREEN : RED) << BOLD;
     }
 
-    std::cout << (success ? "[OK] " : "[FAILED] ") << message;
+    std::cout << '[' << (success ? "OK" : outcome_name(outcome)) << "] " << message;
 
     if (color_enabled_) {
         std::cout << RESET;

@@ -81,7 +81,8 @@ The JSON structure is:
 | --- | --- | --- |
 | `type` | String | Literal `storage-wiper-certificate` |
 | `tool_version` | String | Compiled project version |
-| `success` | Boolean | Recorded operation result |
+| `success` | Boolean | True for `SUCCESS`, retained for existing readers |
+| `outcome` | String | [Outcome name](dbus.md#preparedwipecompleted-signal). Older records omit this field. |
 | `device.path`, `device.model`, `device.serial` | String | Device identity |
 | `device.size_bytes` | Integer | Size in bytes |
 | `device.device_number`, `device.disk_sequence`, `device.partition_start` | Integer | Confirmed kernel identity and partition offset |

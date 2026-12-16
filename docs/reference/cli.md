@@ -54,6 +54,11 @@ numeric IDs, and verification support are in the
 
 ## Exit statuses
 
+The final progress line displays `[OK]` on success. Other results display
+the [outcome name](dbus.md#preparedwipecompleted-signal), such as
+`[VERIFICATION_CANCELLED]` or `[UNKNOWN]`. Both exit with status 1. An unknown
+result means the helper may still be working on the device.
+
 | Status | Meaning |
 | --- | --- |
 | `0` | Help/version printed, listing succeeded, or wipe reported success |

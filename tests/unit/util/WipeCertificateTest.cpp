@@ -35,10 +35,10 @@ WipeCertificateData sample_data() {
     data.started_at = "2026-09-04T10:00:00Z";
     data.completed_at = "2026-09-04T10:12:00Z";
     data.duration_seconds = 720;
-    data.peak_speed_bytes_per_sec = 150 * 1'024 * 1'024;
+    data.peak_speed_bytes_per_sec = uint64_t{150} * 1'024 * 1'024;
     data.verification_enabled = false;
     data.verification_passed = false;
-    data.success = true;
+    data.outcome = WipeOutcome::SUCCESS;
     data.tool_version = "1.4.3";
     return data;
 }
@@ -83,6 +83,7 @@ TEST(WipeCertificateJsonTest, ContainsKeyFields) {
     EXPECT_NE(json.find("\"algorithm\": \"Hardware Secure Erase\""), std::string::npos);
     EXPECT_NE(json.find("\"nist_category\": \"NIST 800-88 Purge\""), std::string::npos);
     EXPECT_NE(json.find("\"size_bytes\": 500107862016"), std::string::npos);
+    EXPECT_NE(json.find("\"outcome\": \"SUCCESS\""), std::string::npos);
     EXPECT_NE(json.find("\"success\": true"), std::string::npos);
     EXPECT_NE(json.find("\"started_at\": \"2026-09-04T10:00:00Z\""), std::string::npos);
 }
@@ -217,6 +218,18 @@ TEST(WipeCertificateWriteTest, RetryAfterTextCollisionPublishesPrivatePair) {
                       (Permissions::group_all | Permissions::others_all),
                   Permissions::none);
     }
+}
+
+TEST(WipeCertificateOutcomeTest, ContradictorySuccessNeverProducesSuccessfulRecord) {
+    auto data = sample_data();
+    WipeProgress progress;
+    progress.is_complete = true;
+    progress.reported_outcome = WipeOutcome::SUCCESS;
+    progress.bad_block_count = 1;
+    util::apply_wipe_result(data, progress);
+    EXPECT_EQ(data.outcome, WipeOutcome::UNWRITABLE_SECTORS);
+    EXPECT_NE(util::wipe_certificate_json(data).find("\"success\": false"), std::string::npos);
+    EXPECT_NE(util::wipe_certificate_text(data).find("UNWRITABLE_SECTORS"), std::string::npos);
 }
 
 TEST(WipeCertificateWriteTest, AutoNamesContainDevice) {
