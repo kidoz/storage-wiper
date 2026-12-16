@@ -98,13 +98,19 @@ util_sources = files(
   'src/util/WipeCertificate.cpp',
 )
 
+wipe_service_sources = files(
+  'src/helper/services/WipeService.cpp',
+  'src/helper/services/WipePlanner.cpp',
+  'src/helper/services/WipeExecutor.cpp',
+  'src/helper/services/WipeOperationManager.cpp',
+)
+
 # Source files for privileged helper
 helper_sources = files(
   'src/helper/main.cpp',
   'src/helper/services/DiskService.cpp',
-  'src/helper/services/WipeService.cpp',
   'src/helper/services/SmartService.cpp',
-)
+) + wipe_service_sources
 
 # CLI sources
 cli_sources = files(
@@ -131,6 +137,9 @@ headers = files(
   'src/services/IWipeService.hpp',
   'src/helper/services/DiskService.hpp',
   'src/helper/services/WipeService.hpp',
+  'src/helper/services/WipePlanner.hpp',
+  'src/helper/services/WipeExecutor.hpp',
+  'src/helper/services/WipeOperationManager.hpp',
   'src/services/DBusClient.hpp',
   'src/services/DBusSignatures.hpp',
   # ViewModels
@@ -353,6 +362,7 @@ if get_option('enable_tests')
     'tests/unit/algorithms/NvmeSanitizeTest.cpp',
     'tests/unit/algorithms/VerificationHelperTest.cpp',
     'tests/unit/services/WipeServiceTest.cpp',
+    'tests/unit/services/WipeOperationManagerTest.cpp',
     'tests/unit/services/WipePlanTest.cpp',
     'tests/unit/services/WipeJobTest.cpp',
     'tests/unit/services/DiskServiceTest.cpp',
@@ -397,13 +407,12 @@ if get_option('enable_tests')
   test_extra_sources = files(
     'src/viewmodels/MainViewModel.cpp',
     'src/helper/services/DiskService.cpp',
-    'src/helper/services/WipeService.cpp',
     'src/helper/services/SmartService.cpp',
     'src/util/Logger.cpp',
     'src/util/SecureRandom.cpp',
     'src/util/AppSettings.cpp',
     'src/util/WipeCertificate.cpp',
-  )
+  ) + wipe_service_sources
 
   # Build test executable
   test_exe = executable(
@@ -430,8 +439,8 @@ if get_option('enable_tests')
   io_test_exe = executable(
     'storage_wiper_io_tests',
     files('tests/test_main.cpp', 'tests/fixtures/FakeDeviceIO.cpp',
-          'tests/unit/services/WipeServiceIoTest.cpp',
-          'src/helper/services/WipeService.cpp'),
+          'tests/unit/services/WipeServiceIoTest.cpp'),
+    wipe_service_sources,
     shared_sources, util_sources,
     include_directories: test_inc,
     dependencies: [gtest_dep, gmock_dep, gio_dep, gtkmm_dep],

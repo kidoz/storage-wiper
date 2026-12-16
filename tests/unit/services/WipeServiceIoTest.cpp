@@ -125,6 +125,19 @@ TEST_F(WipeServiceIoTest, RejectsHardwareEraseOfPartitionBeforeDeviceAccess) {
     EXPECT_EQ(io.sanitize_commands, 0);
 }
 
+TEST_F(WipeServiceIoTest, ChangedScopeRejectsStartWithoutWorkerProgress) {
+    auto plan = service->prepare_plan(TARGET, WipeAlgorithm::ZERO_FILL, false);
+    ASSERT_TRUE(plan);
+    auto extra = plan->device;
+    extra.disk.path = SIBLING;
+    plan->targets.push_back(extra);
+    const auto rejected = service->start_prepared(*plan, callback());
+    ASSERT_FALSE(rejected);
+    EXPECT_FALSE(service->is_operation_in_progress(TARGET));
+    std::lock_guard lock(progress_mutex);
+    EXPECT_TRUE(progress.empty());
+}
+
 TEST_F(WipeServiceIoTest, ExpiredStartDeadlineCannotLaunchWorker) {
     auto plan = service->prepare_plan(TARGET, WipeAlgorithm::ZERO_FILL, false);
     ASSERT_TRUE(plan);
@@ -146,6 +159,7 @@ TEST_F(WipeServiceIoTest, PreparedWipeRetainsIdentityAndVerifiesOriginalDevice) 
     wait_for_completion();
     EXPECT_EQ(io.devices[TARGET].bytes, std::vector<uint8_t>(2'048, 0));
     ASSERT_EQ(terminals(), 1u);
+    EXPECT_EQ(progress.back().reported_outcome, WipeOutcome::SUCCESS);
     EXPECT_TRUE(progress.back().verification_passed);
 }
 
@@ -158,6 +172,7 @@ TEST_F(WipeServiceIoTest, PreparedWipeRejectsReusedDeviceNumberWithNewDiskSequen
     EXPECT_EQ(io.devices[TARGET].writes, 0);
     EXPECT_EQ(io.devices[TARGET].claims, 0);
     ASSERT_EQ(terminals(), 1u);
+    EXPECT_EQ(progress.back().reported_outcome, WipeOutcome::WIPE_FAILED);
     EXPECT_TRUE(progress.back().has_error);
     EXPECT_NE(progress.back().error_message.find("identity changed"), std::string::npos);
 }
@@ -254,7 +269,7 @@ TEST_F(WipeServiceIoTest, PreparedFirmwareRejectsWidenedFormatScope) {
     io.format_only = true;
     auto plan = service->prepare_plan(TARGET, WipeAlgorithm::ATA_SECURE_ERASE, false);
     ASSERT_TRUE(plan);
-    io.format_attributes |= 2;
+    io.format_attributes |= 2u;
     ASSERT_TRUE(service->start_prepared(*plan, callback()));
     wait_for_completion();
     EXPECT_EQ(io.sanitize_commands, 0);
@@ -290,6 +305,7 @@ TEST_F(WipeServiceIoTest, PreparedFirmwareCancellationBeforeLaunchRemainsFailure
     wait_for_completion();
     EXPECT_EQ(io.formatted_namespace, 0u);
     ASSERT_EQ(terminals(), 1u);
+    EXPECT_EQ(progress.back().reported_outcome, WipeOutcome::CANCELLED);
     EXPECT_TRUE(progress.back().has_error);
 }
 
@@ -376,7 +392,7 @@ TEST_F(WipeServiceIoTest, FormatFallbackUsesReturnedNamespaceIdAndPreservesLbaFo
     ASSERT_TRUE(service->wipe_disk(TARGET, WipeAlgorithm::ATA_SECURE_ERASE, callback()));
     wait_for_completion();
     EXPECT_EQ(io.formatted_namespace, 7u);
-    EXPECT_EQ(io.format_command, 3u | (2u << 9));
+    EXPECT_EQ(io.format_command, 3u | (2u << 9u));
     EXPECT_EQ(io.sanitize_commands, 0);
     EXPECT_TRUE(io.all_namespaces_claimed);
     ASSERT_EQ(terminals(), 1u);
@@ -541,6 +557,17 @@ TEST_F(WipeServiceIoTest, FormatDoesNotRequireSanitizeLogAccess) {
     EXPECT_FALSE(progress.back().has_error);
 }
 
+TEST_F(WipeServiceIoTest, MismatchReportsVerificationFailure) {
+    io.before_read = [this] {
+        io.devices[TARGET].bytes.at(0) = 1;
+    };
+    ASSERT_TRUE(service->wipe_disk(TARGET, WipeAlgorithm::ZERO_FILL, callback(), true));
+    wait_for_completion();
+    ASSERT_EQ(terminals(), 1u);
+    EXPECT_EQ(progress.back().reported_outcome, WipeOutcome::VERIFICATION_FAILED);
+    EXPECT_TRUE(progress.back().has_error);
+}
+
 TEST_F(WipeServiceIoTest, CancellationDuringReadbackIsNotAMismatch) {
     io.before_read = [this] {
         EXPECT_TRUE(service->cancel_operation(TARGET));
@@ -548,6 +575,7 @@ TEST_F(WipeServiceIoTest, CancellationDuringReadbackIsNotAMismatch) {
     ASSERT_TRUE(service->wipe_disk(TARGET, WipeAlgorithm::ZERO_FILL, callback(), true));
     wait_for_completion();
     ASSERT_EQ(terminals(), 1u);
+    EXPECT_EQ(progress.back().reported_outcome, WipeOutcome::VERIFICATION_CANCELLED);
     EXPECT_TRUE(progress.back().has_error);
     EXPECT_FALSE(progress.back().verification_passed);
     EXPECT_NE(progress.back().status.find("verification cancelled"), std::string::npos);
@@ -560,6 +588,7 @@ TEST_F(WipeServiceIoTest, UnwritableSectorsFailEvenWhenReadBackMatches) {
     ASSERT_TRUE(service->wipe_disk(TARGET, WipeAlgorithm::ZERO_FILL, callback(), true));
     wait_for_completion();
     ASSERT_EQ(terminals(), 1u);
+    EXPECT_EQ(progress.back().reported_outcome, WipeOutcome::UNWRITABLE_SECTORS);
     EXPECT_TRUE(progress.back().has_error);
     EXPECT_TRUE(progress.back().verification_passed);
     EXPECT_EQ(progress.back().bad_block_count, 4u);

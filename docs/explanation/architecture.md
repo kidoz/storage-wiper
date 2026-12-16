@@ -61,15 +61,16 @@ This matters because a service result can arrive after a window closes.
 
 ## A wipe's lifecycle
 
-1. The helper prepares an immutable device identity, method, and scope. The
-   client presents that plan and sends its one-shot ID after confirmation.
-2. The helper authorizes asynchronously with a deadline, then revalidates the
-   plan, current mount state, and affected scope.
-3. `WipeService` reserves the operation and claims the device with exclusive
-   access. It checks the opened device generation and size against the confirmed
-   snapshot before writing. Overlapping operations are rejected.
-4. A worker executes the algorithm, reports progress, and observes its
-   cancellation flag. Software writes use synchronous device I/O.
+1. `WipeService` selects the algorithm and asks `WipePlanner` to capture
+   the device identity, method, and scope. The client presents that plan
+   and sends its one-shot ID after confirmation.
+2. After asynchronous authorization, `WipePlanner` checks current mount
+   state and compares the ordered target list with the confirmed plan.
+3. `WipeOperationManager` rejects overlapping reservations and expired
+   starts. It owns worker threads and routes cancellation by device path.
+4. `WipeExecutor` claims each device exclusively, validates its generation
+   and size, then runs the algorithm and reports progress. Software writes
+   use synchronous device I/O.
 5. Supported verification runs when requested. Successful non-rotational
    software wipes can then issue discard; unsupported discard is skipped.
 6. Terminal progress reaches the client, which updates its state and writes a
