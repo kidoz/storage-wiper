@@ -13,9 +13,9 @@
 #include <future>
 
 namespace {
-constexpr auto DBUS_NAME = "su.kidoz.storage_wiper.Helper";
-constexpr auto DBUS_PATH = "/su/kidoz/storage_wiper/Helper";
-constexpr auto DBUS_INTERFACE = "su.kidoz.storage_wiper.Helper";
+constexpr auto DBUS_NAME = dbus_protocol::INTERFACE;
+constexpr auto DBUS_PATH = dbus_protocol::PATH;
+constexpr auto DBUS_INTERFACE = dbus_protocol::INTERFACE;
 constexpr auto DBUS_TIMEOUT_MS = 30'000;  // 30 second timeout for polkit dialogs
 
 auto fallback_algorithm_name(WipeAlgorithm algo) -> std::string {
@@ -362,7 +362,7 @@ void DBusClient::on_name_vanished(GDBusConnection* /*connection*/, const gchar* 
         WipeProgress failure{};
         failure.is_complete = true;
         failure.has_error = true;
-        failure.outcome_known = false;
+        failure.reported_outcome = WipeOutcome::UNKNOWN;
         failure.status = "Helper connection lost";
         failure.error_message = "Helper service stopped; wipe outcome is unknown.";
         for (const auto& [path, callback] : callbacks) {
@@ -457,7 +457,7 @@ void DBusClient::setup_signal_handler() {
         return;
 
     signal_subscription_id_ = g_dbus_connection_signal_subscribe(
-        connection_, DBUS_NAME, DBUS_INTERFACE, "PreparedWipeProgress", DBUS_PATH,
+        connection_, DBUS_NAME, DBUS_INTERFACE, nullptr, DBUS_PATH,
         nullptr,  // arg0
         G_DBUS_SIGNAL_FLAGS_NONE, on_signal_received, this,
         nullptr   // user_data_free_func
@@ -470,12 +470,15 @@ void DBusClient::on_signal_received(GDBusConnection* /*connection*/, const gchar
                                     gpointer user_data) {
     auto* self = static_cast<DBusClient*>(user_data);
 
-    if (g_strcmp0(signal_name, "PreparedWipeProgress") != 0)
+    const bool typed = g_strcmp0(signal_name, dbus_protocol::PreparedWipeCompleted::name) == 0;
+    if (!typed && g_strcmp0(signal_name, dbus_protocol::PreparedWipeProgress::name) != 0)
         return;
 
     // Reject malformed payloads before calling the variadic parser.
-    if (!parameters || !g_variant_is_of_type(
-                           parameters, G_VARIANT_TYPE(dbus_signatures::PREPARED_WIPE_PROGRESS))) {
+    if (!parameters ||
+        !g_variant_is_of_type(parameters,
+                              G_VARIANT_TYPE(typed ? dbus_signatures::PREPARED_WIPE_COMPLETED
+                                                   : dbus_signatures::PREPARED_WIPE_PROGRESS))) {
         LOG_WARNING("DBusClient", "Ignoring malformed WipeProgress signal");
         return;
     }
@@ -531,6 +534,16 @@ void DBusClient::on_signal_received(GDBusConnection* /*connection*/, const gchar
                           .verification_mismatches = 0,
                           .bad_block_count = bad_block_count};
 
+    if (typed) {
+        if (!progress.is_complete) {
+            g_variant_unref(progress_value);
+            return;
+        }
+        guint32 code = 0;
+        g_variant_get_child(parameters, 2, "u", &code);
+        progress.reported_outcome = static_cast<WipeOutcome>(code);
+    }
+
     // Route the progress to the wipe it belongs to; concurrent wipes each
     // have their own callback keyed by device path.
     ProgressCallback callback;
@@ -583,7 +596,8 @@ void DBusClient::get_available_disks(
         std::move(callback));
 
     g_dbus_proxy_call(
-        proxy_copy, "GetDisks2", nullptr, G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr,
+        proxy_copy, dbus_protocol::GetDisks2::name, dbus_protocol::GetDisks2::request(),
+        G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr,
         [](GObject* source_object, GAsyncResult* res, gpointer user_data) {
             auto* proxy = G_DBUS_PROXY(source_object);
             auto* cb = static_cast<
@@ -753,7 +767,8 @@ auto DBusClient::validate_device_path(const std::string& path) -> std::expected<
 
     GError* error = nullptr;
     GVariant* result =
-        g_dbus_proxy_call_sync(proxy_copy, "ValidateDevicePath", g_variant_new("(s)", path.c_str()),
+        g_dbus_proxy_call_sync(proxy_copy, dbus_protocol::ValidateDevicePath::name,
+                               dbus_protocol::ValidateDevicePath::request(path.c_str()),
                                G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr, &error);
 
     if (!result) {
@@ -764,13 +779,18 @@ auto DBusClient::validate_device_path(const std::string& path) -> std::expected<
 
     gboolean valid = FALSE;
     const gchar* error_message = nullptr;
-    g_variant_get(result, "(b&s)", &valid, &error_message);
-    g_variant_unref(result);
-
-    if (!valid) {
-        return std::unexpected(util::Error{error_message ? error_message : "Invalid device path"});
+    if (!g_variant_is_of_type(result,
+                              G_VARIANT_TYPE(dbus_protocol::ValidateDevicePath::reply_type))) {
+        g_variant_unref(result);
+        return std::unexpected(util::Error{"Invalid ValidateDevicePath reply"});
     }
-
+    g_variant_get(result, dbus_protocol::ValidateDevicePath::reply_parse, &valid, &error_message);
+    if (!valid) {
+        util::Error failure{error_message};
+        g_variant_unref(result);
+        return std::unexpected(std::move(failure));
+    }
+    g_variant_unref(result);
     return {};
 }
 
@@ -787,7 +807,8 @@ auto DBusClient::is_disk_writable(const std::string& path) -> bool {
 
     GError* error = nullptr;
     GVariant* result =
-        g_dbus_proxy_call_sync(proxy_copy, "IsDeviceWritable", g_variant_new("(s)", path.c_str()),
+        g_dbus_proxy_call_sync(proxy_copy, dbus_protocol::IsDeviceWritable::name,
+                               dbus_protocol::IsDeviceWritable::request(path.c_str()),
                                G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr, &error);
 
     if (!result) {
@@ -796,7 +817,9 @@ auto DBusClient::is_disk_writable(const std::string& path) -> bool {
     }
 
     gboolean writable = FALSE;
-    g_variant_get(result, "(b)", &writable);
+    if (g_variant_is_of_type(result, G_VARIANT_TYPE(dbus_protocol::IsDeviceWritable::reply_type))) {
+        g_variant_get(result, dbus_protocol::IsDeviceWritable::reply_parse, &writable);
+    }
     g_variant_unref(result);
 
     return writable != FALSE;
@@ -831,7 +854,8 @@ auto DBusClient::unmount_disk(const std::string& path) -> std::expected<void, ut
 
     GError* error = nullptr;
     GVariant* result =
-        g_dbus_proxy_call_sync(proxy_copy, "UnmountDevice", g_variant_new("(s)", path.c_str()),
+        g_dbus_proxy_call_sync(proxy_copy, dbus_protocol::UnmountDevice::name,
+                               dbus_protocol::UnmountDevice::request(path.c_str()),
                                G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr, &error);
 
     if (!result) {
@@ -842,13 +866,17 @@ auto DBusClient::unmount_disk(const std::string& path) -> std::expected<void, ut
 
     gboolean success = FALSE;
     const gchar* error_message = nullptr;
-    g_variant_get(result, "(b&s)", &success, &error_message);
-    g_variant_unref(result);
-
-    if (!success) {
-        return std::unexpected(util::Error{error_message ? error_message : "Unmount failed"});
+    if (!g_variant_is_of_type(result, G_VARIANT_TYPE(dbus_protocol::UnmountDevice::reply_type))) {
+        g_variant_unref(result);
+        return std::unexpected(util::Error{"Invalid UnmountDevice reply"});
     }
-
+    g_variant_get(result, dbus_protocol::UnmountDevice::reply_parse, &success, &error_message);
+    if (!success) {
+        util::Error failure{error_message};
+        g_variant_unref(result);
+        return std::unexpected(std::move(failure));
+    }
+    g_variant_unref(result);
     return {};
 }
 
@@ -864,15 +892,19 @@ void DBusClient::load_algorithms() {
     ProxyRefGuard proxy_guard{proxy_copy};
 
     GError* error = nullptr;
-    GVariant* result =
-        g_dbus_proxy_call_sync(proxy_copy, "GetAlgorithms", nullptr, G_DBUS_CALL_FLAGS_NONE,
-                               DBUS_TIMEOUT_MS, nullptr, &error);
+    GVariant* result = g_dbus_proxy_call_sync(
+        proxy_copy, dbus_protocol::GetAlgorithms::name, dbus_protocol::GetAlgorithms::request(),
+        G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr, &error);
 
     if (!result) {
         g_clear_error(&error);
         return;
     }
 
+    if (!g_variant_is_of_type(result, G_VARIANT_TYPE(dbus_protocol::GetAlgorithms::reply_type))) {
+        g_variant_unref(result);
+        return;
+    }
     GVariant* array = g_variant_get_child_value(result, 0);
     GVariantIter iter;
     g_variant_iter_init(&iter, array);
@@ -882,7 +914,8 @@ void DBusClient::load_algorithms() {
     const gchar* description = nullptr;
     gint pass_count = 0;
 
-    while (g_variant_iter_next(&iter, "(u&s&si)", &id, &name, &description, &pass_count)) {
+    while (g_variant_iter_next(&iter, dbus_protocol::GetAlgorithms::record_parse, &id, &name,
+                               &description, &pass_count)) {
         algorithms_.emplace(id, AlgorithmInfo{.name = name ? name : "",
                                               .description = description ? description : "",
                                               .pass_count = pass_count});
@@ -904,6 +937,7 @@ auto DBusClient::wipe_disk(const std::string&, WipeAlgorithm, ProgressCallback c
         WipeProgress progress{};
         progress.has_error = true;
         progress.is_complete = true;
+        progress.reported_outcome = WipeOutcome::WIPE_FAILED;
         progress.error_message = "Prepare and confirm a wipe plan before starting a wipe";
         callback(progress);
     }
@@ -924,15 +958,15 @@ auto DBusClient::prepare_wipe(const std::string& path, WipeAlgorithm algorithm, 
     ProxyRefGuard proxy_guard{proxy_copy};
     GError* error = nullptr;
     auto* reply = g_dbus_proxy_call_sync(
-        proxy_copy, "PrepareWipe",
-        g_variant_new("(sub)", path.c_str(), static_cast<guint32>(algorithm), verify),
+        proxy_copy, dbus_protocol::PrepareWipe::name,
+        dbus_protocol::PrepareWipe::request(path.c_str(), static_cast<guint32>(algorithm), verify),
         G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr, &error);
     if (!reply) {
         const std::string message = error ? error->message : "PrepareWipe failed";
         g_clear_error(&error);
         return std::unexpected(util::Error{message});
     }
-    if (!g_variant_is_of_type(reply, G_VARIANT_TYPE("(a{sv})"))) {
+    if (!g_variant_is_of_type(reply, G_VARIANT_TYPE(dbus_protocol::PrepareWipe::reply_type))) {
         g_variant_unref(reply);
         return std::unexpected(util::Error{"Unsupported helper plan contract; update the helper"});
     }
@@ -951,7 +985,8 @@ void DBusClient::discard_wipe_plan(const std::string& id) {
     std::lock_guard lock(proxy_mutex_);
     if (proxy_) {
         // Releasing a confirmation must not block the GTK main loop.
-        g_dbus_proxy_call(proxy_, "DiscardWipePlan", g_variant_new("(s)", id.c_str()),
+        g_dbus_proxy_call(proxy_, dbus_protocol::DiscardWipePlan::name,
+                          dbus_protocol::DiscardWipePlan::request(id.c_str()),
                           G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr, nullptr, nullptr);
     }
 }
@@ -972,14 +1007,15 @@ auto DBusClient::get_wipe_jobs() -> std::expected<std::vector<WipeJobSnapshot>, 
         pending_progress_.clear();
     }
     GError* error = nullptr;
-    auto* reply = g_dbus_proxy_call_sync(proxy_copy, "GetWipeJobs", nullptr, G_DBUS_CALL_FLAGS_NONE,
-                                         DBUS_TIMEOUT_MS, nullptr, &error);
+    auto* reply = g_dbus_proxy_call_sync(proxy_copy, dbus_protocol::GetWipeJobs::name,
+                                         dbus_protocol::GetWipeJobs::request(),
+                                         G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr, &error);
     if (!reply) {
         const std::string message = error ? error->message : "Could not list wipe jobs";
         g_clear_error(&error);
         return std::unexpected(util::Error{message});
     }
-    if (!g_variant_is_of_type(reply, G_VARIANT_TYPE("(aa{sv})"))) {
+    if (!g_variant_is_of_type(reply, G_VARIANT_TYPE(dbus_protocol::GetWipeJobs::reply_type))) {
         g_variant_unref(reply);
         return std::unexpected(util::Error{"Invalid wipe-job list reply"});
     }
@@ -1062,16 +1098,18 @@ auto DBusClient::cancel_prepared_wipe(const std::string& plan_id) -> bool {
     }
     ProxyRefGuard proxy_guard{proxy_copy};
     GError* error = nullptr;
-    auto* reply = g_dbus_proxy_call_sync(proxy_copy, "CancelPreparedWipe",
-                                         g_variant_new("(s)", plan_id.c_str()),
-                                         G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr, &error);
+    auto* reply =
+        g_dbus_proxy_call_sync(proxy_copy, dbus_protocol::CancelPreparedWipe::name,
+                               dbus_protocol::CancelPreparedWipe::request(plan_id.c_str()),
+                               G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr, &error);
     if (!reply) {
         g_clear_error(&error);
         return false;
     }
     gboolean cancelled = FALSE;
-    if (g_variant_is_of_type(reply, G_VARIANT_TYPE("(b)"))) {
-        g_variant_get(reply, "(b)", &cancelled);
+    if (g_variant_is_of_type(reply,
+                             G_VARIANT_TYPE(dbus_protocol::CancelPreparedWipe::reply_type))) {
+        g_variant_get(reply, dbus_protocol::CancelPreparedWipe::reply_parse, &cancelled);
     }
     g_variant_unref(reply);
     return cancelled != FALSE;
@@ -1107,7 +1145,7 @@ auto DBusClient::start_prepared_wipe(const WipePlan& plan, ProgressCallback call
             WipeProgress progress{};
             progress.is_complete = true;
             progress.has_error = true;
-            progress.outcome_known = false;
+            progress.reported_outcome = WipeOutcome::UNKNOWN;
             progress.error_message =
                 "The wipe start reply was lost and the helper job could not be restored.";
             (*registered_callback)(progress);
@@ -1134,9 +1172,10 @@ auto DBusClient::start_prepared_wipe(const WipePlan& plan, ProgressCallback call
     };
 
     GError* error = nullptr;
-    GVariant* result = g_dbus_proxy_call_sync(
-        proxy_copy, "StartPreparedWipe", g_variant_new("(s)", plan.id.c_str()),
-        G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr, &error);
+    GVariant* result =
+        g_dbus_proxy_call_sync(proxy_copy, dbus_protocol::StartPreparedWipe::name,
+                               dbus_protocol::StartPreparedWipe::request(plan.id.c_str()),
+                               G_DBUS_CALL_FLAGS_NONE, DBUS_TIMEOUT_MS, nullptr, &error);
 
     if (!result) {
         LOG_ERROR("DBusClient",
@@ -1145,13 +1184,14 @@ auto DBusClient::start_prepared_wipe(const WipePlan& plan, ProgressCallback call
         return reconcile_start();
     }
 
-    if (!g_variant_is_of_type(result, G_VARIANT_TYPE(dbus_signatures::START_WIPE_REPLY))) {
+    if (!g_variant_is_of_type(result,
+                              G_VARIANT_TYPE(dbus_protocol::StartPreparedWipe::reply_type))) {
         g_variant_unref(result);
         return reconcile_start();
     }
     gboolean started = FALSE;
     const gchar* error_message = nullptr;
-    g_variant_get(result, dbus_signatures::START_WIPE_REPLY_PARSE, &started, &error_message);
+    g_variant_get(result, dbus_protocol::StartPreparedWipe::reply_parse, &started, &error_message);
 
     if (!started) {
         LOG_ERROR("DBusClient",

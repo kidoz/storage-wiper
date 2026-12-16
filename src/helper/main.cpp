@@ -41,9 +41,9 @@
 namespace {
 
 // D-Bus interface name and object path
-constexpr auto DBUS_NAME = "su.kidoz.storage_wiper.Helper";
-constexpr auto DBUS_PATH = "/su/kidoz/storage_wiper/Helper";
-constexpr auto DBUS_INTERFACE = "su.kidoz.storage_wiper.Helper";
+constexpr auto DBUS_NAME = dbus_protocol::INTERFACE;
+constexpr auto DBUS_PATH = dbus_protocol::PATH;
+constexpr auto DBUS_INTERFACE = dbus_protocol::INTERFACE;
 
 // Polkit action IDs
 constexpr auto POLKIT_ACTION_LIST_DISKS = "su.kidoz.storage_wiper.list-disks";
@@ -58,140 +58,6 @@ WipePlanRegistry g_wipe_plans;
 WipeJobRegistry g_wipe_jobs;
 bool g_stopping = false;
 guint g_shutdown_poll = 0;
-
-// D-Bus introspection XML
-// GetDisks return type: dbus_signatures::DISK_ARRAY (see DBusSignatures.hpp)
-//   s=path, s=model, s=serial, x=size_bytes, b=is_removable, b=is_ssd,
-//   s=filesystem, b=is_mounted, s=mount_point, u=smart_status
-//   (0=unknown,1=good,2=warning,3=critical),
-//   b=smart_available, b=smart_healthy, x=power_on_hours,
-//   i=reallocated_sectors, i=pending_sectors, i=temperature_celsius,
-//   i=uncorrectable_errors, i=percentage_used, i=available_spare_percent,
-//   i=available_spare_threshold_percent (-1 means unknown),
-//   b=is_partition, s=parent_disk (empty for whole disks)
-namespace {
-
-/// Join NUL-terminated literals at compile time (no static initialiser can throw)
-template <std::size_t... N>
-consteval auto concat_literals(const char (&... parts)[N]) {
-    std::array<char, (0 + ... + (N - 1)) + 1> out{};
-    std::size_t pos = 0;
-    ((std::copy_n(parts, N - 1, out.begin() + static_cast<std::ptrdiff_t>(pos)), pos += N - 1),
-     ...);
-    out[pos] = '\0';
-    return out;
-}
-
-// The GetDisks array type is spliced in from DBusSignatures.hpp so the advertised
-// interface can never drift from the format strings the code actually uses.
-constexpr char INTROSPECTION_HEAD[] = R"XML(
-<node>
-  <interface name="su.kidoz.storage_wiper.Helper">
-    <method name="GetDisks">
-      <arg name="disks" type=")XML";
-constexpr char INTROSPECTION_MIDDLE[] = R"XML(" direction="out"/>
-    </method>
-    <method name="GetDisks2">
-      <arg name="version" type="u" direction="out"/>
-      <arg name="disks" type=")XML";
-constexpr char INTROSPECTION_TAIL[] = R"XML(" direction="out"/>
-    </method>
-    <method name="GetDiskSMART">
-      <arg name="path" type="s" direction="in"/>
-      <arg name="available" type="b" direction="out"/>
-      <arg name="healthy" type="b" direction="out"/>
-      <arg name="power_on_hours" type="x" direction="out"/>
-      <arg name="reallocated_sectors" type="i" direction="out"/>
-      <arg name="pending_sectors" type="i" direction="out"/>
-      <arg name="temperature_celsius" type="i" direction="out"/>
-      <arg name="uncorrectable_errors" type="i" direction="out"/>
-      <arg name="percentage_used" type="i" direction="out"/>
-      <arg name="available_spare_percent" type="i" direction="out"/>
-      <arg name="available_spare_threshold_percent" type="i" direction="out"/>
-      <arg name="status" type="u" direction="out"/>
-    </method>
-    <method name="ValidateDevicePath">
-      <arg name="path" type="s" direction="in"/>
-      <arg name="valid" type="b" direction="out"/>
-      <arg name="error_message" type="s" direction="out"/>
-    </method>
-    <method name="IsDeviceWritable">
-      <arg name="path" type="s" direction="in"/>
-      <arg name="writable" type="b" direction="out"/>
-    </method>
-    <method name="UnmountDevice">
-      <arg name="path" type="s" direction="in"/>
-      <arg name="success" type="b" direction="out"/>
-      <arg name="error_message" type="s" direction="out"/>
-    </method>
-    <method name="GetAlgorithms">
-      <arg name="algorithms" type="a(ussi)" direction="out"/>
-    </method>
-    <method name="PrepareWipe">
-      <arg name="device_path" type="s" direction="in"/>
-      <arg name="algorithm_id" type="u" direction="in"/>
-      <arg name="verify" type="b" direction="in"/>
-      <arg name="plan" type="a{sv}" direction="out"/>
-    </method>
-    <method name="StartPreparedWipe">
-      <arg name="plan_id" type="s" direction="in"/>
-      <arg name="started" type="b" direction="out"/>
-      <arg name="error_message" type="s" direction="out"/>
-    </method>
-    <method name="DiscardWipePlan">
-      <arg name="plan_id" type="s" direction="in"/>
-      <arg name="discarded" type="b" direction="out"/>
-    </method>
-    <method name="GetWipeJobs">
-      <arg name="jobs" type="aa{sv}" direction="out"/>
-    </method>
-    <method name="CancelPreparedWipe">
-      <arg name="plan_id" type="s" direction="in"/>
-      <arg name="cancelled" type="b" direction="out"/>
-    </method>
-    <method name="StartWipe">
-      <arg name="device_path" type="s" direction="in"/>
-      <arg name="algorithm_id" type="u" direction="in"/>
-      <arg name="verify" type="b" direction="in"/>
-      <arg name="started" type="b" direction="out"/>
-      <arg name="error_message" type="s" direction="out"/>
-    </method>
-    <method name="CancelWipe">
-      <arg name="device_path" type="s" direction="in"/>
-      <arg name="cancelled" type="b" direction="out"/>
-    </method>
-    <signal name="PreparedWipeProgress">
-      <arg name="plan_id" type="s"/>
-      <arg name="progress" type="(sdiisbbstttxbbbdt)"/>
-    </signal>
-    <signal name="WipeProgress">
-      <arg name="device_path" type="s"/>
-      <arg name="percentage" type="d"/>
-      <arg name="current_pass" type="i"/>
-      <arg name="total_passes" type="i"/>
-      <arg name="status" type="s"/>
-      <arg name="is_complete" type="b"/>
-      <arg name="has_error" type="b"/>
-      <arg name="error_message" type="s"/>
-      <arg name="bytes_written" type="t"/>
-      <arg name="total_bytes" type="t"/>
-      <arg name="speed_bytes_per_sec" type="t"/>
-      <arg name="estimated_seconds_remaining" type="x"/>
-      <arg name="verification_enabled" type="b"/>
-      <arg name="verification_in_progress" type="b"/>
-      <arg name="verification_passed" type="b"/>
-      <arg name="verification_percentage" type="d"/>
-      <arg name="bad_block_count" type="t"/>
-    </signal>
-  </interface>
-</node>
-)XML";
-
-}  // namespace
-
-constexpr auto introspection_xml =
-    concat_literals(INTROSPECTION_HEAD, dbus_signatures::DISK_ARRAY, INTROSPECTION_MIDDLE,
-                    dbus_signatures::DISK_ARRAY_V2, INTROSPECTION_TAIL);
 
 auto is_supported_algorithm(WipeAlgorithm algorithm) -> bool {
     constexpr std::array supported_algorithms = {
@@ -218,29 +84,25 @@ void emit_wipe_progress(const std::string& plan_id, const std::string& device_pa
         return;
 
     for (const auto& destination : g_wipe_jobs.observers(plan_id)) {
-        GError* error = nullptr;
-        g_dbus_connection_emit_signal(
-            g_connection, destination.c_str(), DBUS_PATH, DBUS_INTERFACE, "PreparedWipeProgress",
-            g_variant_new(
-                "(s@(sdiisbbstttxbbbdt))", plan_id.c_str(),
-                g_variant_new(
-                    dbus_signatures::WIPE_PROGRESS, device_path.c_str(), progress.percentage,
-                    progress.current_pass, progress.total_passes, progress.status.c_str(),
-                    progress.is_complete ? TRUE : FALSE, progress.has_error ? TRUE : FALSE,
-                    progress.error_message.c_str(), static_cast<guint64>(progress.bytes_written),
-                    static_cast<guint64>(progress.total_bytes),
-                    static_cast<guint64>(progress.speed_bytes_per_sec),
-                    static_cast<gint64>(progress.estimated_seconds_remaining),
-                    progress.verification_enabled ? TRUE : FALSE,
-                    progress.verification_in_progress ? TRUE : FALSE,
-                    progress.verification_passed ? TRUE : FALSE, progress.verification_percentage,
-                    static_cast<guint64>(progress.bad_block_count))),
-            &error);
-
-        if (error) {
-            LOG_ERROR("Helper", std::format("Failed to emit signal: {}", error->message));
-            g_error_free(error);
+        const auto emit = [&](const char* name, GVariant* payload) {
+            GError* error = nullptr;
+            g_dbus_connection_emit_signal(g_connection, destination.c_str(), DBUS_PATH,
+                                          DBUS_INTERFACE, name, payload, &error);
+            if (error) {
+                LOG_ERROR("Helper", std::format("Failed to emit {}: {}", name, error->message));
+                g_error_free(error);
+            }
+        };
+        // Send the typed result first. Older clients only subscribe to the original signal.
+        if (progress.is_complete) {
+            emit(dbus_protocol::PreparedWipeCompleted::name,
+                 dbus_protocol::PreparedWipeCompleted::payload(
+                     plan_id.c_str(), wipe_job_variant::encode_progress(device_path, progress),
+                     static_cast<guint32>(wipe_outcome(progress))));
         }
+        emit(dbus_protocol::PreparedWipeProgress::name,
+             dbus_protocol::PreparedWipeProgress::payload(
+                 plan_id.c_str(), wipe_job_variant::encode_progress(device_path, progress)));
     }
 }
 
@@ -273,9 +135,9 @@ void handle_get_disks(GDBusMethodInvocation* invocation, bool version2 = false) 
     }
 
     g_dbus_method_invocation_return_value(
-        invocation, version2 ? g_variant_new(dbus_signatures::DISK_LIST_REPLY_V2,
-                                             dbus_signatures::DISK_CONTRACT_VERSION, &builder)
-                             : g_variant_new(dbus_signatures::DISK_LIST_REPLY, &builder));
+        invocation,
+        version2 ? dbus_protocol::GetDisks2::reply(dbus_signatures::DISK_CONTRACT_VERSION, &builder)
+                 : dbus_protocol::GetDisks::reply(&builder));
 }
 
 /**
@@ -283,18 +145,18 @@ void handle_get_disks(GDBusMethodInvocation* invocation, bool version2 = false) 
  */
 void handle_get_disk_smart(GDBusMethodInvocation* invocation, GVariant* parameters) {
     const char* path = nullptr;
-    g_variant_get(parameters, "(&s)", &path);
+    g_variant_get(parameters, dbus_protocol::GetDiskSMART::request_parse, &path);
 
     auto smart = g_disk_service->get_smart_data(path ? path : "");
 
     g_dbus_method_invocation_return_value(
         invocation,
-        g_variant_new(dbus_signatures::SMART_RECORD, smart.available ? TRUE : FALSE,
-                      smart.healthy ? TRUE : FALSE, static_cast<gint64>(smart.power_on_hours),
-                      smart.reallocated_sectors, smart.pending_sectors, smart.temperature_celsius,
-                      smart.uncorrectable_errors, smart.percentage_used,
-                      smart.available_spare_percent, smart.available_spare_threshold_percent,
-                      static_cast<guint32>(smart.status)));
+        dbus_protocol::GetDiskSMART::reply(
+            smart.available ? TRUE : FALSE, smart.healthy ? TRUE : FALSE,
+            static_cast<gint64>(smart.power_on_hours), smart.reallocated_sectors,
+            smart.pending_sectors, smart.temperature_celsius, smart.uncorrectable_errors,
+            smart.percentage_used, smart.available_spare_percent,
+            smart.available_spare_threshold_percent, static_cast<guint32>(smart.status)));
 }
 
 /**
@@ -302,13 +164,14 @@ void handle_get_disk_smart(GDBusMethodInvocation* invocation, GVariant* paramete
  */
 void handle_validate_device_path(GDBusMethodInvocation* invocation, GVariant* parameters) {
     const char* path = nullptr;
-    g_variant_get(parameters, "(&s)", &path);
+    g_variant_get(parameters, dbus_protocol::ValidateDevicePath::request_parse, &path);
 
     auto result = g_disk_service->validate_device_path(path ? path : "");
 
     g_dbus_method_invocation_return_value(
-        invocation, g_variant_new("(bs)", result.has_value() ? TRUE : FALSE,
-                                  result.has_value() ? "" : result.error().message.c_str()));
+        invocation, dbus_protocol::ValidateDevicePath::reply(
+                        result.has_value() ? TRUE : FALSE,
+                        result.has_value() ? "" : result.error().message.c_str()));
 }
 
 /**
@@ -316,12 +179,12 @@ void handle_validate_device_path(GDBusMethodInvocation* invocation, GVariant* pa
  */
 void handle_is_device_writable(GDBusMethodInvocation* invocation, GVariant* parameters) {
     const char* path = nullptr;
-    g_variant_get(parameters, "(&s)", &path);
+    g_variant_get(parameters, dbus_protocol::IsDeviceWritable::request_parse, &path);
 
     bool writable = g_disk_service->is_disk_writable(path ? path : "");
 
-    g_dbus_method_invocation_return_value(invocation,
-                                          g_variant_new("(b)", writable ? TRUE : FALSE));
+    g_dbus_method_invocation_return_value(
+        invocation, dbus_protocol::IsDeviceWritable::reply(writable ? TRUE : FALSE));
 }
 
 /**
@@ -331,13 +194,14 @@ void handle_unmount_device(GDBusMethodInvocation* invocation, GVariant* paramete
     // Use wipe-disk authorization since unmount is a precursor to wiping
 
     const char* path = nullptr;
-    g_variant_get(parameters, "(&s)", &path);
+    g_variant_get(parameters, dbus_protocol::UnmountDevice::request_parse, &path);
 
     auto result = g_disk_service->unmount_disk(path ? path : "");
 
     g_dbus_method_invocation_return_value(
-        invocation, g_variant_new("(bs)", result.has_value() ? TRUE : FALSE,
-                                  result.has_value() ? "" : result.error().message.c_str()));
+        invocation, dbus_protocol::UnmountDevice::reply(
+                        result.has_value() ? TRUE : FALSE,
+                        result.has_value() ? "" : result.error().message.c_str()));
 }
 
 /**
@@ -345,7 +209,7 @@ void handle_unmount_device(GDBusMethodInvocation* invocation, GVariant* paramete
  */
 void handle_get_algorithms(GDBusMethodInvocation* invocation) {
     GVariantBuilder builder;
-    g_variant_builder_init(&builder, G_VARIANT_TYPE("a(ussi)"));
+    g_variant_builder_init(&builder, G_VARIANT_TYPE(dbus_protocol::GetAlgorithms::algorithms_type));
 
     constexpr std::array algorithms = {
         WipeAlgorithm::ZERO_FILL, WipeAlgorithm::RANDOM_FILL,     WipeAlgorithm::DOD_5220_22_M,
@@ -353,13 +217,15 @@ void handle_get_algorithms(GDBusMethodInvocation* invocation) {
         WipeAlgorithm::GUTMANN,   WipeAlgorithm::ATA_SECURE_ERASE};
 
     for (auto algo : algorithms) {
-        g_variant_builder_add(&builder, "(ussi)", static_cast<guint32>(algo),
+        g_variant_builder_add(&builder, dbus_protocol::GetAlgorithms::record,
+                              static_cast<guint32>(algo),
                               g_wipe_service->get_algorithm_name(algo).c_str(),
                               g_wipe_service->get_algorithm_description(algo).c_str(),
                               g_wipe_service->get_pass_count(algo));
     }
 
-    g_dbus_method_invocation_return_value(invocation, g_variant_new("(a(ussi))", &builder));
+    g_dbus_method_invocation_return_value(invocation,
+                                          dbus_protocol::GetAlgorithms::reply(&builder));
 }
 
 /**
@@ -369,7 +235,8 @@ void handle_prepare_wipe(GDBusMethodInvocation* invocation, GVariant* parameters
     const char* path = nullptr;
     guint32 algorithm_id = 0;
     gboolean verify = FALSE;
-    g_variant_get(parameters, "(&sub)", &path, &algorithm_id, &verify);
+    g_variant_get(parameters, dbus_protocol::PrepareWipe::request_parse, &path, &algorithm_id,
+                  &verify);
     const auto algorithm = static_cast<WipeAlgorithm>(algorithm_id);
     if (!is_supported_algorithm(algorithm)) {
         g_dbus_method_invocation_return_error(invocation, G_DBUS_ERROR, G_DBUS_ERROR_INVALID_ARGS,
@@ -393,39 +260,41 @@ void handle_prepare_wipe(GDBusMethodInvocation* invocation, GVariant* parameters
         return;
     }
     g_dbus_method_invocation_return_value(
-        invocation, g_variant_new("(@a{sv})", wipe_plan_variant::encode(*plan)));
+        invocation, dbus_protocol::PrepareWipe::reply(wipe_plan_variant::encode(*plan)));
 }
 
 void handle_discard_plan(GDBusMethodInvocation* invocation, GVariant* parameters) {
     const char* id = nullptr;
-    g_variant_get(parameters, "(&s)", &id);
+    g_variant_get(parameters, dbus_protocol::DiscardWipePlan::request_parse, &id);
     const auto discarded =
         g_wipe_plans.discard({.sender = g_dbus_method_invocation_get_sender(invocation), .id = id});
-    g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", discarded));
+    g_dbus_method_invocation_return_value(invocation,
+                                          dbus_protocol::DiscardWipePlan::reply(discarded));
 }
 
 void handle_start_wipe(GDBusMethodInvocation* invocation, GVariant*) {
     g_dbus_method_invocation_return_value(
-        invocation, g_variant_new("(bs)", FALSE,
-                                  "Path-only StartWipe is disabled. Update the client and prepare "
-                                  "and confirm a wipe plan."));
+        invocation, dbus_protocol::StartWipe::reply(
+                        FALSE, "Path-only StartWipe is disabled. Update the client and prepare "
+                               "and confirm a wipe plan."));
 }
 
 void handle_start_prepared_wipe(GDBusMethodInvocation* invocation, GVariant* parameters) {
     const char* id = nullptr;
-    g_variant_get(parameters, "(&s)", &id);
+    g_variant_get(parameters, dbus_protocol::StartPreparedWipe::request_parse, &id);
     auto plan =
         g_wipe_plans.take({.sender = g_dbus_method_invocation_get_sender(invocation), .id = id});
     if (!plan) {
-        g_dbus_method_invocation_return_value(
-            invocation, g_variant_new("(bs)", FALSE, plan.error().message.c_str()));
+        g_dbus_method_invocation_return_value(invocation, dbus_protocol::StartPreparedWipe::reply(
+                                                              FALSE, plan.error().message.c_str()));
         return;
     }
     if (auto registered =
             g_wipe_jobs.begin(*plan, std::string{g_dbus_method_invocation_get_sender(invocation)});
         !registered) {
         g_dbus_method_invocation_return_value(
-            invocation, g_variant_new("(bs)", FALSE, registered.error().message.c_str()));
+            invocation,
+            dbus_protocol::StartPreparedWipe::reply(FALSE, registered.error().message.c_str()));
         return;
     }
     const auto device = plan->device.disk.path;
@@ -457,19 +326,19 @@ void handle_start_prepared_wipe(GDBusMethodInvocation* invocation, GVariant* par
         WipeProgress failure{};
         failure.is_complete = true;
         failure.has_error = true;
-        failure.outcome_known = true;
+        failure.reported_outcome = WipeOutcome::WIPE_FAILED;
         failure.status = "Wipe could not start";
         failure.error_message = started.error().message;
         emit_wipe_progress(plan->id, device, failure);
         g_wipe_jobs.abandon(plan->id);
         g_dbus_method_invocation_return_value(
-            invocation, g_variant_new(dbus_signatures::START_WIPE_REPLY, FALSE,
-                                      started.error().message.c_str()));
+            invocation,
+            dbus_protocol::StartPreparedWipe::reply(FALSE, started.error().message.c_str()));
         return;
     }
 
-    g_dbus_method_invocation_return_value(
-        invocation, g_variant_new(dbus_signatures::START_WIPE_REPLY, TRUE, ""));
+    g_dbus_method_invocation_return_value(invocation,
+                                          dbus_protocol::StartPreparedWipe::reply(TRUE, ""));
 }
 
 /**
@@ -477,25 +346,26 @@ void handle_start_prepared_wipe(GDBusMethodInvocation* invocation, GVariant* par
  */
 void handle_cancel_wipe(GDBusMethodInvocation* invocation, GVariant*) {
     // A reusable path cannot identify the job the caller meant to cancel.
-    g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", FALSE));
+    g_dbus_method_invocation_return_value(invocation, dbus_protocol::CancelWipe::reply(FALSE));
 }
 
 void handle_get_wipe_jobs(GDBusMethodInvocation* invocation) {
     GVariantBuilder jobs;
-    g_variant_builder_init(&jobs, G_VARIANT_TYPE("aa{sv}"));
+    g_variant_builder_init(&jobs, G_VARIANT_TYPE(dbus_protocol::GetWipeJobs::jobs_type));
     for (const auto& job : g_wipe_jobs.observe(g_dbus_method_invocation_get_sender(invocation))) {
         g_variant_builder_add_value(&jobs, wipe_job_variant::encode(job));
     }
-    g_dbus_method_invocation_return_value(invocation, g_variant_new("(aa{sv})", &jobs));
+    g_dbus_method_invocation_return_value(invocation, dbus_protocol::GetWipeJobs::reply(&jobs));
 }
 
 void handle_cancel_prepared_wipe(GDBusMethodInvocation* invocation, GVariant* parameters) {
     const char* id = nullptr;
-    g_variant_get(parameters, "(&s)", &id);
+    g_variant_get(parameters, dbus_protocol::CancelPreparedWipe::request_parse, &id);
     const auto target =
         g_wipe_jobs.cancellation_target(id, g_dbus_method_invocation_get_sender(invocation));
     const bool cancelled = target && g_wipe_service->cancel_operation(*target);
-    g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", cancelled));
+    g_dbus_method_invocation_return_value(invocation,
+                                          dbus_protocol::CancelPreparedWipe::reply(cancelled));
 }
 
 void begin_shutdown() {
@@ -532,41 +402,41 @@ void begin_shutdown() {
  */
 void dispatch_authorized(const gchar* method_name, GVariant* parameters,
                          GDBusMethodInvocation* invocation) {
-    if (g_stopping && (g_strcmp0(method_name, "PrepareWipe") == 0 ||
-                       g_strcmp0(method_name, "StartPreparedWipe") == 0 ||
-                       g_strcmp0(method_name, "UnmountDevice") == 0)) {
+    if (g_stopping && (g_strcmp0(method_name, dbus_protocol::PrepareWipe::name) == 0 ||
+                       g_strcmp0(method_name, dbus_protocol::StartPreparedWipe::name) == 0 ||
+                       g_strcmp0(method_name, dbus_protocol::UnmountDevice::name) == 0)) {
         g_dbus_method_invocation_return_error(
             invocation, G_DBUS_ERROR, G_DBUS_ERROR_NO_SERVER,
             "The helper is stopping; no new destructive work is accepted");
         return;
     }
-    if (g_strcmp0(method_name, "GetDisks") == 0) {
+    if (g_strcmp0(method_name, dbus_protocol::GetDisks::name) == 0) {
         handle_get_disks(invocation);
-    } else if (g_strcmp0(method_name, "GetDisks2") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::GetDisks2::name) == 0) {
         handle_get_disks(invocation, true);
-    } else if (g_strcmp0(method_name, "GetDiskSMART") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::GetDiskSMART::name) == 0) {
         handle_get_disk_smart(invocation, parameters);
-    } else if (g_strcmp0(method_name, "ValidateDevicePath") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::ValidateDevicePath::name) == 0) {
         handle_validate_device_path(invocation, parameters);
-    } else if (g_strcmp0(method_name, "IsDeviceWritable") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::IsDeviceWritable::name) == 0) {
         handle_is_device_writable(invocation, parameters);
-    } else if (g_strcmp0(method_name, "UnmountDevice") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::UnmountDevice::name) == 0) {
         handle_unmount_device(invocation, parameters);
-    } else if (g_strcmp0(method_name, "GetAlgorithms") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::GetAlgorithms::name) == 0) {
         handle_get_algorithms(invocation);
-    } else if (g_strcmp0(method_name, "PrepareWipe") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::PrepareWipe::name) == 0) {
         handle_prepare_wipe(invocation, parameters);
-    } else if (g_strcmp0(method_name, "StartPreparedWipe") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::StartPreparedWipe::name) == 0) {
         handle_start_prepared_wipe(invocation, parameters);
-    } else if (g_strcmp0(method_name, "DiscardWipePlan") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::DiscardWipePlan::name) == 0) {
         handle_discard_plan(invocation, parameters);
-    } else if (g_strcmp0(method_name, "StartWipe") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::StartWipe::name) == 0) {
         handle_start_wipe(invocation, parameters);
-    } else if (g_strcmp0(method_name, "GetWipeJobs") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::GetWipeJobs::name) == 0) {
         handle_get_wipe_jobs(invocation);
-    } else if (g_strcmp0(method_name, "CancelPreparedWipe") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::CancelPreparedWipe::name) == 0) {
         handle_cancel_prepared_wipe(invocation, parameters);
-    } else if (g_strcmp0(method_name, "CancelWipe") == 0) {
+    } else if (g_strcmp0(method_name, dbus_protocol::CancelWipe::name) == 0) {
         handle_cancel_wipe(invocation, parameters);
     } else {
         g_dbus_method_invocation_return_error(invocation, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD,
@@ -578,20 +448,29 @@ void handle_method_call(GDBusConnection*, const gchar*, const gchar*, const gcha
                         const gchar* method_name, GVariant* parameters,
                         GDBusMethodInvocation* invocation, gpointer) {
     const std::string_view method{method_name};
-    if (g_stopping &&
-        (method == "PrepareWipe" || method == "StartPreparedWipe" || method == "UnmountDevice")) {
+    if (g_stopping && (method == dbus_protocol::PrepareWipe::name ||
+                       method == dbus_protocol::StartPreparedWipe::name ||
+                       method == dbus_protocol::UnmountDevice::name)) {
         dispatch_authorized(method_name, parameters, invocation);
         return;
     }
-    if (method == "StartWipe" || method == "DiscardWipePlan") {
+    if (method == dbus_protocol::StartWipe::name ||
+        method == dbus_protocol::DiscardWipePlan::name) {
         dispatch_authorized(method_name, parameters, invocation);
-    } else if (method == "PrepareWipe" || method == "StartPreparedWipe" || method == "CancelWipe" ||
-               method == "UnmountDevice" || method == "CancelPreparedWipe") {
+    } else if (method == dbus_protocol::PrepareWipe::name ||
+               method == dbus_protocol::StartPreparedWipe::name ||
+               method == dbus_protocol::CancelWipe::name ||
+               method == dbus_protocol::UnmountDevice::name ||
+               method == dbus_protocol::CancelPreparedWipe::name) {
         authorize_method(invocation, parameters, method_name, POLKIT_ACTION_WIPE_DISK,
                          dispatch_authorized);
-    } else if (method == "GetDisks" || method == "GetDiskSMART" || method == "ValidateDevicePath" ||
-               method == "IsDeviceWritable" || method == "GetAlgorithms" || method == "GetDisks2" ||
-               method == "GetWipeJobs") {
+    } else if (method == dbus_protocol::GetDisks::name ||
+               method == dbus_protocol::GetDiskSMART::name ||
+               method == dbus_protocol::ValidateDevicePath::name ||
+               method == dbus_protocol::IsDeviceWritable::name ||
+               method == dbus_protocol::GetAlgorithms::name ||
+               method == dbus_protocol::GetDisks2::name ||
+               method == dbus_protocol::GetWipeJobs::name) {
         authorize_method(invocation, parameters, method_name, POLKIT_ACTION_LIST_DISKS,
                          dispatch_authorized);
     } else {
@@ -617,8 +496,7 @@ void on_name_acquired(GDBusConnection* connection, const gchar* name, gpointer /
 
     // Parse introspection data
     GError* error = nullptr;
-    GDBusNodeInfo* introspection_data =
-        g_dbus_node_info_new_for_xml(introspection_xml.data(), &error);
+    GDBusNodeInfo* introspection_data = g_dbus_node_info_new_for_xml(dbus_protocol::XML, &error);
 
     if (!introspection_data) {
         LOG_ERROR("Helper", std::format("Failed to parse introspection XML: {}",

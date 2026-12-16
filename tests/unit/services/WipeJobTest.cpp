@@ -192,6 +192,21 @@ TEST(WipeJobVariantTest, RoundTripPreservesAuditSnapshotAndVerificationMismatche
     g_variant_unref(encoded);
 }
 
+TEST(WipeJobVariantTest, TypedCancellationSurvivesReconnect) {
+    WipeJobSnapshot job;
+    job.plan = job_plan();
+    job.progress = finished_progress();
+    job.progress.has_error = true;
+    job.progress.reported_outcome = WipeOutcome::VERIFICATION_CANCELLED;
+    job.started_at_unix = 100;
+    job.completed_at_unix = 120;
+    auto* encoded = g_variant_ref_sink(wipe_job_variant::encode(job));
+    const auto decoded = wipe_job_variant::decode(encoded);
+    g_variant_unref(encoded);
+    ASSERT_TRUE(decoded);
+    EXPECT_EQ(wipe_outcome(decoded->progress), WipeOutcome::VERIFICATION_CANCELLED);
+}
+
 TEST(WipeJobVariantTest, RejectsWrongTypesAndInconsistentCompletionTimestamp) {
     auto* invalid = g_variant_ref_sink(g_variant_new_string("wrong reply"));
     EXPECT_FALSE(wipe_job_variant::decode(invalid));

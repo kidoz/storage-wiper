@@ -1,18 +1,6 @@
-/**
- * @file DBusSignatures.hpp
- * @brief Single source of truth for the GVariant signatures shared by the
- *        privileged helper and the D-Bus client
- *
- * The helper builds records with these strings and the client parses them. They
- * are NUL-terminated character arrays so they can be handed straight to the
- * GVariant varargs functions.
- * GVariant format strings are varargs, so a stray type code compiles fine and
- * fails only at runtime with a GLib-CRITICAL and an empty result. Keeping the
- * build and parse forms side by side, with a compile-time count of their type
- * codes, turns that class of bug into a build error.
- */
-
 #pragma once
+
+#include "DBusBindings.hpp"
 
 #include <cstddef>
 #include <string_view>
@@ -53,23 +41,23 @@ namespace dbus_signatures {
 inline constexpr std::size_t DISK_RECORD_FIELDS = 22;
 
 /// Build form used by the helper with g_variant_builder_add
-inline constexpr char DISK_RECORD[] = "(sssxbbsbsubbxiiiiiiibs)";
+inline constexpr auto& DISK_RECORD = dbus_protocol::GetDisks::record;
 
 /// Parse form used by the client with g_variant_iter_next (strings borrowed)
-inline constexpr char DISK_RECORD_PARSE[] = "(&s&s&sxbb&sb&subbxiiiiiiib&s)";
+inline constexpr auto& DISK_RECORD_PARSE = dbus_protocol::GetDisks::record_parse;
 
 /// Array type advertised in the introspection XML and used for the builder
-inline constexpr char DISK_ARRAY[] = "a(sssxbbsbsubbxiiiiiiibs)";
+inline constexpr auto& DISK_ARRAY = dbus_protocol::GetDisks::disks_type;
 
 /// Complete method reply: a single-element tuple holding the array
-inline constexpr char DISK_LIST_REPLY[] = "(a(sssxbbsbsubbxiiiiiiibs))";
+inline constexpr auto& DISK_LIST_REPLY = dbus_protocol::GetDisks::reply_type;
 
 // Additive v2 method: legacy GetDisks keeps its original wire contract.
 inline constexpr unsigned int DISK_CONTRACT_VERSION = 2;
-inline constexpr char DISK_RECORD_V2[] = "(sssxbbsbsubbxiiiiiiibsbb)";
-inline constexpr char DISK_RECORD_PARSE_V2[] = "(&s&s&sxbb&sb&subbxiiiiiiib&sbb)";
-inline constexpr char DISK_ARRAY_V2[] = "a(sssxbbsbsubbxiiiiiiibsbb)";
-inline constexpr char DISK_LIST_REPLY_V2[] = "(ua(sssxbbsbsubbxiiiiiiibsbb))";
+inline constexpr auto& DISK_RECORD_V2 = dbus_protocol::GetDisks2::record;
+inline constexpr auto& DISK_RECORD_PARSE_V2 = dbus_protocol::GetDisks2::record_parse;
+inline constexpr auto& DISK_ARRAY_V2 = dbus_protocol::GetDisks2::disks_type;
+inline constexpr auto& DISK_LIST_REPLY_V2 = dbus_protocol::GetDisks2::reply_type;
 static_assert(type_code_count(DISK_RECORD_V2) == DISK_RECORD_FIELDS + 2);
 static_assert(type_code_count(DISK_RECORD_PARSE_V2) == DISK_RECORD_FIELDS + 2);
 
@@ -89,17 +77,17 @@ static_assert(std::string_view{DISK_LIST_REPLY}.substr(1, sizeof(DISK_LIST_REPLY
 //   i temperature_celsius  i uncorrectable_errors  i percentage_used
 //   i available_spare_percent  i available_spare_threshold_percent  u status
 
-inline constexpr char SMART_RECORD[] = "(bbxiiiiiiiu)";
+inline constexpr auto& SMART_RECORD = dbus_protocol::GetDiskSMART::reply_type;
 static_assert(type_code_count(SMART_RECORD) == 11);
 
 // --- StartWipe / CancelWipe ---------------------------------------------------
-inline constexpr char START_WIPE_REQUEST[] = "(sub)";
-inline constexpr char START_WIPE_PARSE[] = "(&sub)";
-inline constexpr char START_WIPE_REPLY[] = "(bs)";
-inline constexpr char START_WIPE_REPLY_PARSE[] = "(b&s)";
-inline constexpr char CANCEL_WIPE_REQUEST[] = "(s)";
-inline constexpr char CANCEL_WIPE_PARSE[] = "(&s)";
-inline constexpr char CANCEL_WIPE_REPLY[] = "(b)";
+inline constexpr auto& START_WIPE_REQUEST = dbus_protocol::StartWipe::request_type;
+inline constexpr auto& START_WIPE_PARSE = dbus_protocol::StartWipe::request_parse;
+inline constexpr auto& START_WIPE_REPLY = dbus_protocol::StartWipe::reply_type;
+inline constexpr auto& START_WIPE_REPLY_PARSE = dbus_protocol::StartWipe::reply_parse;
+inline constexpr auto& CANCEL_WIPE_REQUEST = dbus_protocol::CancelWipe::request_type;
+inline constexpr auto& CANCEL_WIPE_PARSE = dbus_protocol::CancelWipe::request_parse;
+inline constexpr auto& CANCEL_WIPE_REPLY = dbus_protocol::CancelWipe::reply_type;
 
 // --- WipeProgress signal ------------------------------------------------------
 //
@@ -110,10 +98,15 @@ inline constexpr char CANCEL_WIPE_REPLY[] = "(b)";
 //   t bad_block_count
 
 inline constexpr std::size_t WIPE_PROGRESS_FIELDS = 17;
-inline constexpr char WIPE_PROGRESS[] = "(sdiisbbstttxbbbdt)";
-inline constexpr char PREPARED_WIPE_PROGRESS[] = "(s(sdiisbbstttxbbbdt))";
-inline constexpr char WIPE_PROGRESS_PARSE[] = "(&sdii&sbb&stttxbbbdt)";
+inline constexpr auto& WIPE_PROGRESS = dbus_protocol::WipeProgress::payload_type;
+inline constexpr auto& PREPARED_WIPE_COMPLETED = dbus_protocol::PreparedWipeCompleted::payload_type;
+inline constexpr auto& PREPARED_WIPE_PROGRESS = dbus_protocol::PreparedWipeProgress::payload_type;
+inline constexpr auto& WIPE_PROGRESS_PARSE = dbus_protocol::WipeProgress::payload_parse;
 
+static_assert(std::string_view{WIPE_PROGRESS} ==
+              dbus_protocol::PreparedWipeCompleted::progress_type);
+static_assert(std::string_view{WIPE_PROGRESS} ==
+              dbus_protocol::PreparedWipeProgress::progress_type);
 static_assert(type_code_count(WIPE_PROGRESS) == WIPE_PROGRESS_FIELDS);
 static_assert(type_code_count(WIPE_PROGRESS_PARSE) == WIPE_PROGRESS_FIELDS,
               "WipeProgress parse format must match the emit format field for field");

@@ -116,9 +116,10 @@ The project uses three complementary forms of testing:
 - D-Bus client tests communicate over a private bus, checking actual variant
   encoding, decoding, and asynchronous callbacks.
 
-The helper and client share signature constants with compile-time field-count
-checks, reducing the risk that a type mismatch becomes an empty result at
-runtime. Tests also guard the published XML contract. See
+Meson generates the helper’s introspection data and shared C++ bindings
+from the published D-Bus XML. Compile-time checks cover record field counts
+and nested progress signatures. Private bus tests exercise compatibility
+with older helpers. See
 [run checks](../how_to/run_checks.md).
 
 ## Progress visibility

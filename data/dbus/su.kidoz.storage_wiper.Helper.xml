@@ -186,6 +186,11 @@
       PreparedWipeProgress binds progress to a single-use plan ID.
       Legacy WipeProgress is retained in introspection but is not emitted.
     -->
+    <signal name="PreparedWipeCompleted">
+      <arg name="plan_id" type="s"/>
+      <arg name="progress" type="(sdiisbbstttxbbbdt)"/>
+      <arg name="outcome" type="u"/>
+    </signal>
     <signal name="PreparedWipeProgress">
       <arg name="plan_id" type="s"/>
       <arg name="progress" type="(sdiisbbstttxbbbdt)"/>

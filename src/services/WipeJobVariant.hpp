@@ -10,6 +10,16 @@ namespace wipe_job_variant {
 
 inline constexpr guint32 VERSION = 1;
 
+inline auto encode_progress(const std::string& path, const WipeProgress& p) -> GVariant* {
+    return dbus_protocol::WipeProgress::payload(
+        path.c_str(), p.percentage, p.current_pass, p.total_passes, p.status.c_str(), p.is_complete,
+        p.has_error, p.error_message.c_str(), static_cast<guint64>(p.bytes_written),
+        static_cast<guint64>(p.total_bytes), static_cast<guint64>(p.speed_bytes_per_sec),
+        static_cast<gint64>(p.estimated_seconds_remaining), p.verification_enabled,
+        p.verification_in_progress, p.verification_passed, p.verification_percentage,
+        static_cast<guint64>(p.bad_block_count));
+}
+
 inline auto encode(const WipeJobSnapshot& job) -> GVariant* {
     const auto& p = job.progress;
     GVariantBuilder builder;
@@ -23,16 +33,12 @@ inline auto encode(const WipeJobSnapshot& job) -> GVariant* {
                           g_variant_new_uint64(p.verification_mismatches));
     g_variant_builder_add(&builder, "{sv}", "peak-speed",
                           g_variant_new_uint64(job.peak_speed_bytes_per_sec));
-    g_variant_builder_add(
-        &builder, "{sv}", "progress",
-        g_variant_new(dbus_signatures::WIPE_PROGRESS, job.plan.device.disk.path.c_str(),
-                      p.percentage, p.current_pass, p.total_passes, p.status.c_str(), p.is_complete,
-                      p.has_error, p.error_message.c_str(), static_cast<guint64>(p.bytes_written),
-                      static_cast<guint64>(p.total_bytes),
-                      static_cast<guint64>(p.speed_bytes_per_sec),
-                      static_cast<gint64>(p.estimated_seconds_remaining), p.verification_enabled,
-                      p.verification_in_progress, p.verification_passed, p.verification_percentage,
-                      static_cast<guint64>(p.bad_block_count)));
+    if (p.is_complete && p.reported_outcome) {
+        g_variant_builder_add(&builder, "{sv}", "outcome",
+                              g_variant_new_uint32(static_cast<guint32>(wipe_outcome(p))));
+    }
+    g_variant_builder_add(&builder, "{sv}", "progress",
+                          encode_progress(job.plan.device.disk.path, p));
     return g_variant_builder_end(&builder);
 }
 
@@ -99,6 +105,14 @@ inline auto decode(GVariant* value) -> std::expected<WipeJobSnapshot, util::Erro
         !std::isfinite(p.verification_percentage) || p.verification_percentage < 0 ||
         p.verification_percentage > 100) {
         return invalid();
+    }
+    if (auto* outcome = g_variant_lookup_value(value, "outcome", nullptr)) {
+        const bool valid = p.is_complete && g_variant_is_of_type(outcome, G_VARIANT_TYPE_UINT32);
+        if (valid)
+            p.reported_outcome = static_cast<WipeOutcome>(g_variant_get_uint32(outcome));
+        g_variant_unref(outcome);
+        if (!valid)
+            return invalid();
     }
     p.verification_mismatches = mismatches;
     return job;

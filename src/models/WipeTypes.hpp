@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -52,6 +53,43 @@ enum class WipeAlgorithm {
     return "NIST 800-88 Clear";
 }
 
+// Stable D-Bus values. FAILED is a legacy failure without a reliable phase.
+enum class WipeOutcome : uint32_t {
+    IN_PROGRESS = 0,
+    SUCCESS = 1,
+    CANCELLED = 2,
+    WIPE_FAILED = 3,
+    VERIFICATION_FAILED = 4,
+    VERIFICATION_CANCELLED = 5,
+    UNWRITABLE_SECTORS = 6,
+    UNKNOWN = 7,
+    FAILED = 8,
+};
+
+[[nodiscard]] constexpr auto outcome_name(WipeOutcome outcome) -> std::string_view {
+    switch (outcome) {
+        case WipeOutcome::IN_PROGRESS:
+            return "IN_PROGRESS";
+        case WipeOutcome::SUCCESS:
+            return "SUCCESS";
+        case WipeOutcome::CANCELLED:
+            return "CANCELLED";
+        case WipeOutcome::WIPE_FAILED:
+            return "WIPE_FAILED";
+        case WipeOutcome::VERIFICATION_FAILED:
+            return "VERIFICATION_FAILED";
+        case WipeOutcome::VERIFICATION_CANCELLED:
+            return "VERIFICATION_CANCELLED";
+        case WipeOutcome::UNWRITABLE_SECTORS:
+            return "UNWRITABLE_SECTORS";
+        case WipeOutcome::UNKNOWN:
+            return "UNKNOWN";
+        case WipeOutcome::FAILED:
+            return "FAILED";
+    }
+    return "UNKNOWN";
+}
+
 /**
  * @struct WipeProgress
  * @brief Progress information for wipe operations
@@ -65,9 +103,6 @@ struct WipeProgress {
     std::string status;
     bool is_complete = false;
     bool has_error = false;
-    // Local transport failures are not an authoritative device-job outcome.
-    // This marker is not part of the helper's progress wire format.
-    bool outcome_known = true;
     std::string error_message;
     uint64_t speed_bytes_per_sec = 0;          ///< Current write speed in bytes/sec
     int64_t estimated_seconds_remaining = -1;  ///< ETA in seconds, -1 if unknown
@@ -84,13 +119,35 @@ struct WipeProgress {
     /// distinct unwritable sectors
     uint64_t bad_block_count = 0;
 
+    // Absent for older helpers and intermediate algorithm progress.
+    std::optional<WipeOutcome> reported_outcome = std::nullopt;
+
     auto operator==(const WipeProgress&) const -> bool = default;
 };
 
+// Never certify a contradictory success, even from a legacy or malformed sender.
+[[nodiscard]] constexpr auto wipe_outcome(const WipeProgress& progress) -> WipeOutcome {
+    if (!progress.is_complete)
+        return WipeOutcome::IN_PROGRESS;
+    if (progress.reported_outcome) {
+        const auto reported = *progress.reported_outcome;
+        if (reported == WipeOutcome::IN_PROGRESS || reported > WipeOutcome::FAILED)
+            return WipeOutcome::UNKNOWN;
+        if (reported != WipeOutcome::SUCCESS)
+            return reported;
+    }
+    if (progress.bad_block_count != 0)
+        return WipeOutcome::UNWRITABLE_SECTORS;
+    if (progress.has_error)
+        return WipeOutcome::FAILED;
+    if (progress.verification_mismatches != 0 || progress.verification_in_progress ||
+        (progress.verification_enabled && !progress.verification_passed))
+        return WipeOutcome::VERIFICATION_FAILED;
+    return WipeOutcome::SUCCESS;
+}
+
 [[nodiscard]] constexpr auto wipe_succeeded(const WipeProgress& progress) -> bool {
-    return progress.is_complete && progress.outcome_known && !progress.has_error &&
-           progress.bad_block_count == 0 &&
-           (!progress.verification_enabled || progress.verification_passed);
+    return wipe_outcome(progress) == WipeOutcome::SUCCESS;
 }
 
 /**

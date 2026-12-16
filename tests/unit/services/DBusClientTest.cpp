@@ -23,6 +23,12 @@ constexpr auto PATH = "/su/kidoz/storage_wiper/Helper";
 // answers it with a record in that same layout, exactly as a real helper does.
 auto helper_xml(const char* disk_array_type) -> std::string {
     return std::string{R"(<node><interface name="su.kidoz.storage_wiper.Helper">
+  <method name="ValidateDevicePath">
+    <arg type="s" direction="in"/><arg type="b" direction="out"/><arg type="s" direction="out"/>
+  </method>
+  <method name="UnmountDevice">
+    <arg type="s" direction="in"/><arg type="b" direction="out"/><arg type="s" direction="out"/>
+  </method>
   <method name="PrepareWipe">
     <arg type="s" direction="in"/><arg type="u" direction="in"/>
     <arg type="b" direction="in"/><arg type="a{sv}" direction="out"/>
@@ -117,6 +123,12 @@ protected:
                             const gchar* method_name, GVariant* parameters,
                             GDBusMethodInvocation* invocation, gpointer data) {
         auto* self = static_cast<DBusClientTest*>(data);
+        if (std::string_view{method_name} == "ValidateDevicePath" ||
+            std::string_view{method_name} == "UnmountDevice") {
+            g_dbus_method_invocation_return_value(invocation,
+                                                  g_variant_new("(bs)", FALSE, method_name));
+            return;
+        }
         if (std::string_view{method_name} == "StartWipe") {
             ++self->path_only_starts;
         }
@@ -251,6 +263,28 @@ protected:
 
 GTestDBus* DBusClientTest::bus = nullptr;
 
+TEST_F(DBusClientTest, FailureMessagesSurviveReplyRelease) {
+    auto validation = client->validate_device_path("/dev/sda");
+    auto unmount = client->unmount_disk("/dev/sda");
+    ASSERT_FALSE(validation);
+    ASSERT_FALSE(unmount);
+    EXPECT_EQ(validation.error().message, "ValidateDevicePath");
+    EXPECT_EQ(unmount.error().message, "UnmountDevice");
+}
+
+TEST(DBusSignaturesTest, GeneratedIntrospectionAndRequestMatchPublicContract) {
+    auto* node = g_dbus_node_info_new_for_xml(dbus_protocol::XML, nullptr);
+    ASSERT_NE(node, nullptr);
+    EXPECT_STREQ(node->path, PATH);
+    EXPECT_NE(g_dbus_node_info_lookup_interface(node, NAME), nullptr);
+    g_dbus_node_info_unref(node);
+    auto* request = dbus_protocol::PrepareWipe::request("/dev/sda", 3, TRUE);
+    EXPECT_STREQ(g_variant_get_type_string(request), "(sub)");
+    g_variant_unref(request);
+    EXPECT_STREQ(dbus_protocol::GetDisks2::reply_type, "(ua(sssxbbsbsubbxiiiiiiibsbb))");
+    EXPECT_STREQ(dbus_protocol::PreparedWipeCompleted::payload_type, "(s(sdiisbbstttxbbbdt)u)");
+}
+
 TEST_F(DBusClientTest, ReconnectObservesExistingJobWithoutStartingAndCancelsById) {
     auto jobs = client->get_wipe_jobs();
     ASSERT_TRUE(jobs) << jobs.error().message;
@@ -292,7 +326,7 @@ TEST_F(DBusClientTest, DisconnectTerminatesAllCallbacksAndAllowsRestart) {
     auto callback = [&](const WipeProgress& progress) {
         EXPECT_TRUE(progress.is_complete);
         EXPECT_TRUE(progress.has_error);
-        EXPECT_FALSE(progress.outcome_known);
+        EXPECT_EQ(wipe_outcome(progress), WipeOutcome::UNKNOWN);
         EXPECT_FALSE(progress.error_message.empty());
         ++failures;
         // A callback may call the client again; no client mutex may be held.
@@ -363,7 +397,9 @@ protected:
 TEST_F(DmBackingDBusClientTest, DeviceMapperBackingDoesNotBecomeLvm) {
     std::optional<std::expected<std::vector<DiskInfo>, util::Error>> result;
     client->get_available_disks([&](auto value) { result = std::move(value); });
-    ASSERT_TRUE(pump_until([&] { return result.has_value(); }));
+    if (!pump_until([&] { return result.has_value(); }) || !result) {
+        FAIL() << "Missing disk list reply";
+    }
     ASSERT_TRUE(result->has_value());
     ASSERT_EQ(result->value().size(), 1u);
     EXPECT_FALSE(result->value().front().is_lvm_pv);
@@ -373,7 +409,9 @@ TEST_F(DmBackingDBusClientTest, DeviceMapperBackingDoesNotBecomeLvm) {
 TEST_F(FutureDisksDBusClientTest, UnsupportedVersionFailsClosed) {
     std::optional<std::expected<std::vector<DiskInfo>, util::Error>> result;
     client->get_available_disks([&](auto value) { result = std::move(value); });
-    ASSERT_TRUE(pump_until([&] { return result.has_value(); }));
+    if (!pump_until([&] { return result.has_value(); }) || !result) {
+        FAIL() << "Missing disk list reply";
+    }
     EXPECT_FALSE(result->has_value());
 }
 
@@ -429,7 +467,9 @@ TEST_F(DBusClientTest, GetDisksRecordRoundTripsEveryField) {
 TEST_F(LegacyHelperDBusClientTest, RunningOlderHelperIsReportedAsVersionSkew) {
     std::optional<std::expected<std::vector<DiskInfo>, util::Error>> result;
     client->get_available_disks([&](auto value) { result = std::move(value); });
-    ASSERT_TRUE(pump_until([&] { return result.has_value(); }));
+    if (!pump_until([&] { return result.has_value(); }) || !result) {
+        FAIL() << "Missing disk list reply";
+    }
     ASSERT_FALSE(result->has_value());
     EXPECT_NE(result->error().message.find("older version"), std::string::npos);
     EXPECT_NE(result->error().message.find(LEGACY_DISK_ARRAY), std::string::npos);
@@ -449,6 +489,30 @@ TEST(DBusSignaturesTest, ShippedInterfaceDescriptionMatchesCode) {
     const std::string text = buffer.str();
     ASSERT_TRUE(std::regex_search(text, match, pattern)) << "GetDisks arg not found";
     EXPECT_EQ(match[1].str(), std::string{dbus_signatures::DISK_ARRAY});
+}
+
+TEST_F(DBusClientTest, TypedTerminalPrecedesLegacySignalAndCompletesOnce) {
+    const auto plan = make_plan("/dev/sda");
+    int calls = 0;
+    ASSERT_TRUE(client->start_prepared_wipe(plan, [&](const WipeProgress& p) {
+        ++calls;
+        EXPECT_EQ(wipe_outcome(p), WipeOutcome::VERIFICATION_CANCELLED);
+    }));
+    WipeProgress terminal;
+    terminal.is_complete = true;
+    terminal.has_error = true;
+    terminal.verification_enabled = true;
+    ASSERT_TRUE(g_dbus_connection_emit_signal(
+        helper, nullptr, PATH, NAME, "PreparedWipeCompleted",
+        g_variant_new("(s@(sdiisbbstttxbbbdt)u)", plan.id.c_str(),
+                      wipe_job_variant::encode_progress(plan.device.disk.path, terminal),
+                      static_cast<guint32>(WipeOutcome::VERIFICATION_CANCELLED)),
+        nullptr));
+    emit("/dev/sda", true, true);
+    bool round_trip = false;
+    client->get_available_disks([&](auto) { round_trip = true; });
+    ASSERT_TRUE(pump_until([&] { return round_trip; }));
+    EXPECT_EQ(calls, 1);
 }
 
 TEST_F(DBusClientTest, MalformedProgressDoesNotConsumeActiveCallback) {
@@ -506,6 +570,9 @@ TEST(DBusSignaturesTest, ShippedWipeMethodsAndProgressMatchCode) {
     ASSERT_NE(cancel, nullptr);
     EXPECT_EQ(signature(cancel->in_args), dbus_signatures::CANCEL_WIPE_REQUEST);
     EXPECT_EQ(signature(cancel->out_args), dbus_signatures::CANCEL_WIPE_REPLY);
+    auto* completed = g_dbus_interface_info_lookup_signal(interface, "PreparedWipeCompleted");
+    ASSERT_NE(completed, nullptr);
+    EXPECT_EQ(signature(completed->args), dbus_signatures::PREPARED_WIPE_COMPLETED);
     auto* prepared_progress =
         g_dbus_interface_info_lookup_signal(interface, "PreparedWipeProgress");
     ASSERT_NE(prepared_progress, nullptr);
@@ -560,7 +627,9 @@ TEST_F(PathOnlyHelperDBusClientTest, OldHelperCannotTriggerPathOnlyFallback) {
 TEST_F(PathOnlyHelperDBusClientTest, MissingGetDisks2IsReportedAsOlderHelper) {
     std::optional<std::expected<std::vector<DiskInfo>, util::Error>> result;
     client->get_available_disks([&](auto value) { result = std::move(value); });
-    ASSERT_TRUE(pump_until([&] { return result.has_value(); }));
+    if (!pump_until([&] { return result.has_value(); }) || !result) {
+        FAIL() << "Missing disk list reply";
+    }
     ASSERT_FALSE(result->has_value());
     EXPECT_NE(result->error().message.find("older version"), std::string::npos);
     EXPECT_NE(result->error().message.find("GetDisks2"), std::string::npos);

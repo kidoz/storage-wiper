@@ -170,8 +170,16 @@ headers = files(
 inc = include_directories('src')
 
 # Main GUI application
+dbus_bindings = custom_target(
+  'helper-bindings',
+  input: 'data/dbus/su.kidoz.storage_wiper.Helper.xml',
+  output: 'DBusBindings.hpp',
+  command: [find_program('python3'), files('scripts/generate_dbus.py'), '@INPUT@', '@OUTPUT@']
+)
+
 executable(
   'storage_wiper',
+  dbus_bindings,
   sources,
   shared_sources,
   util_sources,
@@ -185,6 +193,7 @@ executable(
 # Privileged helper daemon
 executable(
   'storage-wiper-helper',
+  dbus_bindings,
   helper_sources,
   shared_sources,
   util_sources,
@@ -198,6 +207,7 @@ executable(
 # CLI application
 executable(
   'storage-wiper-cli',
+  dbus_bindings,
   cli_sources,
   util_sources,
   include_directories: inc,
@@ -398,6 +408,7 @@ if get_option('enable_tests')
   # Build test executable
   test_exe = executable(
     'storage_wiper_tests',
+    dbus_bindings,
     test_sources,
     shared_sources,
     test_extra_sources,
@@ -432,6 +443,7 @@ if get_option('enable_tests')
 
   dbus_test_exe = executable(
     'storage_wiper_dbus_tests',
+    dbus_bindings,
     files('tests/test_main.cpp', 'tests/unit/services/DBusClientTest.cpp',
           'src/services/DBusClient.cpp'),
     util_sources,

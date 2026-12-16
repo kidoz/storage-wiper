@@ -91,7 +91,7 @@ Job history is in memory: helper restart, power loss, or forced termination lose
 it. Absence after a restart is not evidence that a firmware erase was cancelled
 or completed; firmware may still be running independently of the process.
 
-Clients subscribe to `PreparedWipeProgress` before requesting snapshots and retain
+Clients subscribe to both progress and completion signals before requesting snapshots and retain
 unmatched events by UUID while attaching callbacks. Terminal state must not regress
 if a buffered older update arrives after a snapshot. Status queries use the
 `list-disks` action so opening the GUI does not request destructive authorization.
@@ -185,9 +185,36 @@ The temperature bands differ by device class because an NVMe module idles near
 advisory; an NVMe controller's own thermal verdict still arrives through its
 critical warning bits.
 
+## PreparedWipeCompleted signal
+
+The helper sends `PreparedWipeCompleted` with signature
+`(s(sdiisbbstttxbbbdt)u)` to the same authorized recipients as progress. It
+carries the plan ID, the final progress tuple, and an unsigned outcome code.
+Completed `GetWipeJobs` snapshots use the optional `outcome` (u) field.
+
+| Code | Outcome | Meaning |
+| --- | --- | --- |
+| 0 | `IN_PROGRESS` | Internal state only, invalid as a terminal result |
+| 1 | `SUCCESS` | Completed with all requested supported checks passed |
+| 2 | `CANCELLED` | Cancellation interrupted the wipe |
+| 3 | `WIPE_FAILED` | The helper could not start or complete the wipe |
+| 4 | `VERIFICATION_FAILED` | Readback failed or did not match |
+| 5 | `VERIFICATION_CANCELLED` | Writing finished and readback was cancelled |
+| 6 | `UNWRITABLE_SECTORS` | The final pass reported unwritable sectors |
+| 7 | `UNKNOWN` | No reliable terminal result is available |
+| 8 | `FAILED` | Failure with no reliable phase information |
+
+For compatibility the helper follows the typed signal with the original
+terminal `PreparedWipeProgress`. Process only the first terminal event per
+plan ID and device path. Older helpers send only the original signal. The
+client checks the progress flags and bad-sector count in either case. It
+treats unknown codes as `UNKNOWN` and never parses status text to infer a
+cancellation. Transport loss can also produce a local `UNKNOWN` result,
+which allows the client to reattach to that job later.
+
 ## PreparedWipeProgress signal
 
-The new signal contains a plan ID (`s`) followed by the progress tuple below:
+The signal contains a plan ID (`s`) followed by the progress tuple below:
 `(s(sdiisbbstttxbbbdt))`. Clients match both plan ID and path. A delayed signal
 from an earlier operation cannot complete a newer operation on the same path.
 The legacy `WipeProgress` remains in introspection but is not emitted for
@@ -258,9 +285,12 @@ gdbus introspect --system --dest su.kidoz.storage_wiper.Helper \
   --object-path /su/kidoz/storage_wiper/Helper
 ```
 
-Compiled introspection uses the shared signature constants; regression tests
-also check the published XML. When changing the contract, update the helper,
-client, constants, published XML, and related tests together.
+Meson runs [generate_dbus.py](../../scripts/generate_dbus.py) on the published XML
+to produce `DBusBindings.hpp` in the build directory. It contains runtime
+introspection data, member names, typed GVariant constructors and signature
+constants. Edit the XML when changing the contract, then update the handlers,
+client and compatibility tests. Authorization rules remain explicit in the
+helper.
 
 The client checks reply types against those constants before parsing. A
 `PreparedWipeProgress` signal that does not match is ignored, and a `GetDisks2`

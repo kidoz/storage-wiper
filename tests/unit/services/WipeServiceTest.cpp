@@ -233,10 +233,30 @@ TEST(WipeProgressOutcomeTest, SuccessRequiresCompleteKnownVerifiedResultWithoutB
     progress.verification_passed = true;
     EXPECT_TRUE(wipe_succeeded(progress));
 
-    progress.outcome_known = false;
+    progress.reported_outcome = WipeOutcome::UNKNOWN;
     EXPECT_FALSE(wipe_succeeded(progress));
 
-    progress.outcome_known = true;
+    progress.reported_outcome.reset();
     progress.has_error = true;
     EXPECT_FALSE(wipe_succeeded(progress));
+}
+
+TEST(WipeProgressOutcomeTest, TypedSuccessCannotOverrideConflictingEvidence) {
+    WipeProgress p;
+    p.reported_outcome = WipeOutcome::SUCCESS;
+    EXPECT_EQ(wipe_outcome(p), WipeOutcome::IN_PROGRESS);
+    p.is_complete = true;
+    p.has_error = true;
+    EXPECT_EQ(wipe_outcome(p), WipeOutcome::FAILED);
+    p.has_error = false;
+    p.verification_mismatches = 1;
+    EXPECT_EQ(wipe_outcome(p), WipeOutcome::VERIFICATION_FAILED);
+    p.verification_mismatches = 0;
+    p.bad_block_count = 1;
+    EXPECT_EQ(wipe_outcome(p), WipeOutcome::UNWRITABLE_SECTORS);
+    p.bad_block_count = 0;
+    p.reported_outcome = static_cast<WipeOutcome>(999);
+    EXPECT_EQ(wipe_outcome(p), WipeOutcome::UNKNOWN);
+    p.reported_outcome = WipeOutcome::CANCELLED;
+    EXPECT_FALSE(wipe_succeeded(p));
 }
